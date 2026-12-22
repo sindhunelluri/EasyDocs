@@ -1,33 +1,55 @@
+
 import os
 import mimetypes
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 from bson import ObjectId
-from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form, status
+from fastapi import (
+    FastAPI, Depends, HTTPException, UploadFile,
+    File, Form
+)
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jose import jwt, JWTError
 from passlib.context import CryptContext
 from pymongo import MongoClient, ASCENDING, DESCENDING
 from pydantic import BaseModel, EmailStr, Field
 from dotenv import load_dotenv
+from vercel import blob
+
+
+# --------------------------------------------------
+# CONFIGURATION
+# --------------------------------------------------
 
 load_dotenv()
+
 BASE_DIR = Path(__file__).resolve().parent.parent
-UPLOAD_DIR = BASE_DIR / "media" / "documents"
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 MONGO_URI = os.getenv("MONGODB_URI", "mongodb://127.0.0.1:27017")
 MONGO_DB_NAME = os.getenv("MONGODB_DB", "easydocs_db")
-JWT_SECRET = os.getenv("JWT_SECRET", "change-this-secret-before-deployment")
+
+JWT_SECRET = os.getenv(
+    "JWT_SECRET",
+    "change-this-secret-before-deployment"
+)
+
 JWT_ALGORITHM = "HS256"
 ACCESS_MINUTES = int(os.getenv("ACCESS_TOKEN_MINUTES", "30"))
 REFRESH_DAYS = int(os.getenv("REFRESH_TOKEN_DAYS", "7"))
 
-client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000, tz_aware=True)
+client = MongoClient(
+    MONGO_URI,
+    serverSelectionTimeoutMS=5000,
+    tz_aware=True
+)
+
 db = client[MONGO_DB_NAME]
+
 users = db.users
 families = db.families
 memberships = db.family_members
@@ -36,99 +58,237 @@ documents = db.documents
 notifications = db.notifications
 permissions = db.document_permissions
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-app = FastAPI(title="EasyDocs API", version="1.0.0", description="EasyDocs backend built with Python, FastAPI and MongoDB")
+pwd_context = CryptContext(
+    schemes=["bcrypt"],
+    deprecated="auto"
+)
+
+app = FastAPI(
+    title="EasyDocs API",
+    version="1.0.0",
+    description="EasyDocs backend built with Python, FastAPI and MongoDB"
+)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:5173").split(","),
+    allow_origins=[
+        origin.strip()
+        for origin in os.getenv(
+            "CORS_ORIGINS",
+            "http://localhost:5173"
+        ).split(",")
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+bearer = HTTPBearer(auto_error=False)
+
+
+# --------------------------------------------------
+# COMMON HELPERS
+# --------------------------------------------------
+
 def now():
     return datetime.now(timezone.utc)
 
+
 def oid(value):
     if not ObjectId.is_valid(str(value)):
-        raise HTTPException(status_code=404, detail="Resource not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Resource not found."
+        )
+
     return ObjectId(str(value))
+
 
 def public_user(user):
     return {
-        "id": str(user["_id"]), "username": user.get("username", ""),
-        "first_name": user.get("first_name", ""), "last_name": user.get("last_name", ""),
-        "email": user["email"], "mobile_number": user.get("mobile_number", ""),
+        "id": str(user["_id"]),
+        "username": user.get("username", ""),
+        "first_name": user.get("first_name", ""),
+        "last_name": user.get("last_name", ""),
+        "email": user["email"],
+        "mobile_number": user.get("mobile_number", ""),
         "preferred_language": user.get("preferred_language", "en")
     }
 
+
 def create_token(user_id, token_type, expires):
-    payload = {"sub": str(user_id), "type": token_type, "exp": now() + expires}
-    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+    payload = {
+        "sub": str(user_id),
+        "type": token_type,
+        "exp": now() + expires
+    }
+
+    return jwt.encode(
+        payload,
+        JWT_SECRET,
+        algorithm=JWT_ALGORITHM
+    )
+
 
 def token_pair(user):
     return {
-        "refresh": create_token(user["_id"], "refresh", timedelta(days=REFRESH_DAYS)),
-        "access": create_token(user["_id"], "access", timedelta(minutes=ACCESS_MINUTES)),
+        "refresh": create_token(
+            user["_id"],
+            "refresh",
+            timedelta(days=REFRESH_DAYS)
+        ),
+        "access": create_token(
+            user["_id"],
+            "access",
+            timedelta(minutes=ACCESS_MINUTES)
+        ),
         "user": public_user(user)
     }
 
-def current_user(authorization: Optional[str] = None):
-    # FastAPI dependency is wired through HTTPBearer below.
-    raise RuntimeError("Use get_current_user dependency")
 
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-bearer = HTTPBearer(auto_error=False)
-
-def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer)
+):
     if not credentials:
-        raise HTTPException(status_code=401, detail="Authentication required.")
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required."
+        )
+
     try:
-        payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(
+            credentials.credentials,
+            JWT_SECRET,
+            algorithms=[JWT_ALGORITHM]
+        )
+
         if payload.get("type") != "access":
-            raise HTTPException(status_code=401, detail="Invalid access token.")
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid access token."
+            )
+
         user_id = oid(payload.get("sub"))
+
     except (JWTError, HTTPException):
-        raise HTTPException(status_code=401, detail="Invalid or expired access token.")
-    user = users.find_one({"_id": user_id, "is_active": True})
-    if not user:
-        raise HTTPException(status_code=401, detail="User account not found or inactive.")
-    return user
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired access token."
+        )
 
-def member_doc(family_id, user_id):
-    return memberships.find_one({"family_id": family_id, "user_id": user_id})
-
-def make_notification(recipient_id, kind, message, sender_id=None, family_id=None, document_id=None, invitation_id=None):
-    notifications.insert_one({
-        "recipient_id": recipient_id, "notification_type": kind, "message": message,
-        "sender_id": sender_id, "family_id": family_id, "document_id": document_id,
-        "invitation_id": invitation_id, "is_read": False, "created_at": now()
+    user = users.find_one({
+        "_id": user_id,
+        "is_active": True
     })
 
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail="User account not found or inactive."
+        )
+
+    return user
+
+
+def member_doc(family_id, user_id):
+    return memberships.find_one({
+        "family_id": family_id,
+        "user_id": user_id
+    })
+
+
+def make_notification(
+    recipient_id,
+    kind,
+    message,
+    sender_id=None,
+    family_id=None,
+    document_id=None,
+    invitation_id=None
+):
+    notifications.insert_one({
+        "recipient_id": recipient_id,
+        "notification_type": kind,
+        "message": message,
+        "sender_id": sender_id,
+        "family_id": family_id,
+        "document_id": document_id,
+        "invitation_id": invitation_id,
+        "is_read": False,
+        "created_at": now()
+    })
+
+
 def notification_json(item):
-    sender = users.find_one({"_id": item.get("sender_id")}) if item.get("sender_id") else None
+    sender = (
+        users.find_one({"_id": item.get("sender_id")})
+        if item.get("sender_id")
+        else None
+    )
+
     return {
-        "id": str(item["_id"]), "notification_type": item["notification_type"],
-        "message": item["message"], "sender": str(item.get("sender_id")) if item.get("sender_id") else None,
-        "sender_name": (sender.get("first_name") or sender.get("username")) if sender else "EasyDocs",
-        "family": str(item.get("family_id")) if item.get("family_id") else None,
-        "document": str(item.get("document_id")) if item.get("document_id") else None,
-        "invitation": str(item.get("invitation_id")) if item.get("invitation_id") else None,
-        "is_read": item["is_read"], "created_at": item["created_at"].isoformat()
+        "id": str(item["_id"]),
+        "notification_type": item["notification_type"],
+        "message": item["message"],
+        "sender": (
+            str(item.get("sender_id"))
+            if item.get("sender_id")
+            else None
+        ),
+        "sender_name": (
+            sender.get("first_name") or sender.get("username")
+            if sender
+            else "EasyDocs"
+        ),
+        "family": (
+            str(item.get("family_id"))
+            if item.get("family_id")
+            else None
+        ),
+        "document": (
+            str(item.get("document_id"))
+            if item.get("document_id")
+            else None
+        ),
+        "invitation": (
+            str(item.get("invitation_id"))
+            if item.get("invitation_id")
+            else None
+        ),
+        "is_read": item["is_read"],
+        "created_at": item["created_at"].isoformat()
     }
+
 
 def document_json(doc):
     return {
-        "id": str(doc["_id"]), "title": doc["title"], "category": doc.get("category", "other"),
-        "visibility": doc.get("visibility", "private"), "original_filename": doc["original_filename"],
-        "file_size": doc["file_size"], "uploaded_at": doc["uploaded_at"].isoformat(),
-        "expiry_date": doc.get("expiry_date").isoformat() if doc.get("expiry_date") else None
+        "id": str(doc["_id"]),
+        "title": doc["title"],
+        "category": doc.get("category", "other"),
+        "visibility": doc.get("visibility", "private"),
+        "original_filename": doc["original_filename"],
+        "file_size": doc["file_size"],
+        "uploaded_at": doc["uploaded_at"].isoformat(),
+        "expiry_date": (
+            doc.get("expiry_date").isoformat()
+            if doc.get("expiry_date")
+            else None
+        )
     }
 
+
 def family_json(family, membership):
-    return {"id": str(family["_id"]), "name": family["name"], "role": membership["role"],
-            "joined_at": membership["joined_at"].isoformat()}
+    return {
+        "id": str(family["_id"]),
+        "name": family["name"],
+        "role": membership["role"],
+        "joined_at": membership["joined_at"].isoformat()
+    }
+
+
+# --------------------------------------------------
+# REQUEST MODELS
+# --------------------------------------------------
 
 class RegisterBody(BaseModel):
     username: str
@@ -140,19 +300,28 @@ class RegisterBody(BaseModel):
     confirm_password: str
     preferred_language: str = "en"
 
+
 class LoginBody(BaseModel):
     identifier: str
     password: str
 
+
 class RefreshBody(BaseModel):
     refresh: str
+
 
 class FamilyBody(BaseModel):
     name: str = Field(min_length=1, max_length=150)
 
+
 class InviteBody(BaseModel):
     family: str
     invited_email: EmailStr
+
+
+# --------------------------------------------------
+# HEALTH CHECK
+# --------------------------------------------------
 
 @app.get("/api/health/")
 def health():
@@ -161,245 +330,1062 @@ def health():
         mongo_status = "connected"
     except Exception:
         mongo_status = "disconnected"
-    return {"success": True, "message": "Welcome to EasyDocs API!", "status": "Backend is running", "database": mongo_status}
+
+    return {
+        "success": True,
+        "message": "Welcome to EasyDocs API!",
+        "status": "Backend is running",
+        "database": mongo_status
+    }
+
+
+# --------------------------------------------------
+# AUTHENTICATION
+# --------------------------------------------------
 
 @app.post("/api/register/", status_code=201)
 def register(body: RegisterBody):
+
     if body.password != body.confirm_password:
-        raise HTTPException(400, detail={"confirm_password": "Passwords do not match."})
+        raise HTTPException(
+            400,
+            detail={"confirm_password": "Passwords do not match."}
+        )
+
     email = str(body.email).lower()
-    if users.find_one({"$or": [{"email": email}, {"mobile_number": body.mobile_number}]}):
-        raise HTTPException(400, detail={"message": "Email or mobile number is already registered."})
+
+    if users.find_one({
+        "$or": [
+            {"email": email},
+            {"mobile_number": body.mobile_number}
+        ]
+    }):
+        raise HTTPException(
+            400,
+            detail={
+                "message": "Email or mobile number is already registered."
+            }
+        )
+
     user = {
-        "username": body.username, "first_name": body.first_name, "last_name": body.last_name,
-        "email": email, "mobile_number": body.mobile_number, "preferred_language": body.preferred_language,
-        "password_hash": pwd_context.hash(body.password), "is_active": True, "created_at": now()
+        "username": body.username,
+        "first_name": body.first_name,
+        "last_name": body.last_name,
+        "email": email,
+        "mobile_number": body.mobile_number,
+        "preferred_language": body.preferred_language,
+        "password_hash": pwd_context.hash(body.password),
+        "is_active": True,
+        "created_at": now()
     }
+
     result = users.insert_one(user)
     user["_id"] = result.inserted_id
-    return {"success": True, "message": "Registration successful!", "user": public_user(user)}
+
+    return {
+        "success": True,
+        "message": "Registration successful!",
+        "user": public_user(user)
+    }
+
 
 @app.post("/api/login/")
 def login(body: LoginBody):
+
     identifier = body.identifier.strip()
-    user = users.find_one({"$or": [{"email": identifier.lower()}, {"mobile_number": identifier}]})
-    if not user or not pwd_context.verify(body.password, user["password_hash"]) or not user.get("is_active", True):
-        raise HTTPException(400, detail={"message": "Invalid email/mobile number or password."})
-    return {"success": True, "message": "Login successful!", "data": token_pair(user)}
+
+    user = users.find_one({
+        "$or": [
+            {"email": identifier.lower()},
+            {"mobile_number": identifier}
+        ]
+    })
+
+    if (
+        not user
+        or not pwd_context.verify(
+            body.password,
+            user["password_hash"]
+        )
+        or not user.get("is_active", True)
+    ):
+        raise HTTPException(
+            400,
+            detail={
+                "message": "Invalid email/mobile number or password."
+            }
+        )
+
+    return {
+        "success": True,
+        "message": "Login successful!",
+        "data": token_pair(user)
+    }
+
 
 @app.post("/api/token/refresh/")
 def refresh_token(body: RefreshBody):
+
     try:
-        payload = jwt.decode(body.refresh, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(
+            body.refresh,
+            JWT_SECRET,
+            algorithms=[JWT_ALGORITHM]
+        )
+
         if payload.get("type") != "refresh":
-            raise HTTPException(401, detail="Invalid refresh token.")
-        user = users.find_one({"_id": oid(payload["sub"]), "is_active": True})
+            raise HTTPException(
+                401,
+                detail="Invalid refresh token."
+            )
+
+        user = users.find_one({
+            "_id": oid(payload["sub"]),
+            "is_active": True
+        })
+
     except (JWTError, KeyError, HTTPException):
-        raise HTTPException(401, detail="Refresh token expired. Please login again.")
+        raise HTTPException(
+            401,
+            detail="Refresh token expired. Please login again."
+        )
+
     if not user:
-        raise HTTPException(401, detail="User not found.")
-    return {"access": create_token(user["_id"], "access", timedelta(minutes=ACCESS_MINUTES))}
+        raise HTTPException(
+            401,
+            detail="User not found."
+        )
+
+    return {
+        "access": create_token(
+            user["_id"],
+            "access",
+            timedelta(minutes=ACCESS_MINUTES)
+        )
+    }
+
 
 @app.get("/api/profile/")
 def profile(user=Depends(get_current_user)):
-    return {"success": True, "message": "Profile fetched successfully!", "user": public_user(user)}
+    return {
+        "success": True,
+        "message": "Profile fetched successfully!",
+        "user": public_user(user)
+    }
+
+
+# --------------------------------------------------
+# FAMILY MANAGEMENT
+# --------------------------------------------------
 
 @app.post("/api/families/create/", status_code=201)
-def create_family(body: FamilyBody, user=Depends(get_current_user)):
-    family = {"name": body.name.strip(), "owner_id": user["_id"], "created_at": now()}
+def create_family(
+    body: FamilyBody,
+    user=Depends(get_current_user)
+):
+
+    family = {
+        "name": body.name.strip(),
+        "owner_id": user["_id"],
+        "created_at": now()
+    }
+
     fid = families.insert_one(family).inserted_id
-    memberships.insert_one({"family_id": fid, "user_id": user["_id"], "role": "OWNER", "joined_at": now()})
-    return {"success": True, "message": "Family created successfully!", "family": {"id": str(fid), "name": body.name, "owner": user["username"]}}
+
+    memberships.insert_one({
+        "family_id": fid,
+        "user_id": user["_id"],
+        "role": "OWNER",
+        "joined_at": now()
+    })
+
+    return {
+        "success": True,
+        "message": "Family created successfully!",
+        "family": {
+            "id": str(fid),
+            "name": body.name,
+            "owner": user["username"]
+        }
+    }
+
 
 @app.get("/api/families/")
 def my_families(user=Depends(get_current_user)):
+
     result = []
-    for membership in memberships.find({"user_id": user["_id"]}):
-        family = families.find_one({"_id": membership["family_id"]})
+
+    for membership in memberships.find({
+        "user_id": user["_id"]
+    }):
+        family = families.find_one({
+            "_id": membership["family_id"]
+        })
+
         if family:
-            result.append(family_json(family, membership))
-    return {"success": True, "families": result}
+            result.append(
+                family_json(family, membership)
+            )
+
+    return {
+        "success": True,
+        "families": result
+    }
+
 
 @app.get("/api/families/{family_id}/members/")
-def family_members(family_id: str, user=Depends(get_current_user)):
+def family_members(
+    family_id: str,
+    user=Depends(get_current_user)
+):
+
     fid = oid(family_id)
+
     if not member_doc(fid, user["_id"]):
-        raise HTTPException(403, detail="You do not have access to this family.")
+        raise HTTPException(
+            403,
+            detail="You do not have access to this family."
+        )
+
     result = []
-    for membership in memberships.find({"family_id": fid}):
-        person = users.find_one({"_id": membership["user_id"]})
+
+    for membership in memberships.find({
+        "family_id": fid
+    }):
+        person = users.find_one({
+            "_id": membership["user_id"]
+        })
+
         if person:
-            result.append({**public_user(person), "role": membership["role"], "joined_at": membership["joined_at"].isoformat()})
-    return {"success": True, "members": result}
+            result.append({
+                **public_user(person),
+                "role": membership["role"],
+                "joined_at": membership["joined_at"].isoformat()
+            })
+
+    return {
+        "success": True,
+        "members": result
+    }
+
 
 @app.post("/api/families/invite/", status_code=201)
-def invite(body: InviteBody, user=Depends(get_current_user)):
+def invite(
+    body: InviteBody,
+    user=Depends(get_current_user)
+):
+
     fid = oid(body.family)
+
     family = families.find_one({"_id": fid})
     role = member_doc(fid, user["_id"])
-    if not family or not role or role["role"] not in ("OWNER", "ADMIN"):
-        raise HTTPException(403, detail="You do not have permission to invite members to this family.")
+
+    if (
+        not family
+        or not role
+        or role["role"] not in ("OWNER", "ADMIN")
+    ):
+        raise HTTPException(
+            403,
+            detail="You do not have permission to invite members to this family."
+        )
+
     email = str(body.invited_email).lower()
     target = users.find_one({"email": email})
+
     if target and member_doc(fid, target["_id"]):
-        raise HTTPException(400, detail="This user is already a member of the family.")
-    if invitations.find_one({"family_id": fid, "invited_email": email, "status": "PENDING", "expires_at": {"$gt": now()}}):
-        raise HTTPException(400, detail="An active invitation already exists for this email.")
-    invitation = {"family_id": fid, "invited_email": email, "invited_by": user["_id"],
-                  "status": "PENDING", "created_at": now(), "expires_at": now()+timedelta(days=7), "accepted_at": None}
+        raise HTTPException(
+            400,
+            detail="This user is already a member of the family."
+        )
+
+    if invitations.find_one({
+        "family_id": fid,
+        "invited_email": email,
+        "status": "PENDING",
+        "expires_at": {"$gt": now()}
+    }):
+        raise HTTPException(
+            400,
+            detail="An active invitation already exists for this email."
+        )
+
+    invitation = {
+        "family_id": fid,
+        "invited_email": email,
+        "invited_by": user["_id"],
+        "status": "PENDING",
+        "created_at": now(),
+        "expires_at": now() + timedelta(days=7),
+        "accepted_at": None
+    }
+
     iid = invitations.insert_one(invitation).inserted_id
+
     if target:
-        make_notification(target["_id"], "FAMILY_INVITATION", f'{user.get("first_name") or user["username"]} invited you to join {family["name"]}.', user["_id"], fid, invitation_id=iid)
-    return {"success": True, "message": "Family invitation created successfully!", "invitation": {
-        "id": str(iid), "family": family["name"], "invited_email": email, "status": "PENDING",
-        "expires_at": invitation["expires_at"].isoformat(), "notification_created": bool(target)}}
+        make_notification(
+            target["_id"],
+            "FAMILY_INVITATION",
+            f'{user.get("first_name") or user["username"]} invited you to join {family["name"]}.',
+            user["_id"],
+            fid,
+            invitation_id=iid
+        )
+
+    return {
+        "success": True,
+        "message": "Family invitation created successfully!",
+        "invitation": {
+            "id": str(iid),
+            "family": family["name"],
+            "invited_email": email,
+            "status": "PENDING",
+            "expires_at": invitation["expires_at"].isoformat(),
+            "notification_created": bool(target)
+        }
+    }
+
 
 @app.get("/api/families/invitations/")
 def pending_invitations(user=Depends(get_current_user)):
-    items = invitations.find({"invited_email": user["email"].lower(), "status": "PENDING", "expires_at": {"$gt": now()}}).sort("created_at", DESCENDING)
-    result=[]
+
+    items = invitations.find({
+        "invited_email": user["email"].lower(),
+        "status": "PENDING",
+        "expires_at": {"$gt": now()}
+    }).sort("created_at", DESCENDING)
+
+    result = []
+
     for inv in items:
-        fam=families.find_one({"_id": inv["family_id"]})
-        sender=users.find_one({"_id": inv["invited_by"]})
-        result.append({"id":str(inv["_id"]), "family_id":str(inv["family_id"]), "family_name":fam["name"] if fam else "",
-            "invited_by":(sender.get("first_name") or sender.get("username")) if sender else "EasyDocs",
-            "invited_email":inv["invited_email"], "status":inv["status"], "expires_at":inv["expires_at"].isoformat()})
-    return {"success":True,"invitations":result}
+        fam = families.find_one({
+            "_id": inv["family_id"]
+        })
+
+        sender = users.find_one({
+            "_id": inv["invited_by"]
+        })
+
+        result.append({
+            "id": str(inv["_id"]),
+            "family_id": str(inv["family_id"]),
+            "family_name": fam["name"] if fam else "",
+            "invited_by": (
+                sender.get("first_name") or sender.get("username")
+                if sender
+                else "EasyDocs"
+            ),
+            "invited_email": inv["invited_email"],
+            "status": inv["status"],
+            "expires_at": inv["expires_at"].isoformat()
+        })
+
+    return {
+        "success": True,
+        "invitations": result
+    }
+
 
 def process_invitation(invitation_id, user, accept):
-    iid=oid(invitation_id)
-    inv=invitations.find_one({"_id":iid})
-    if not inv: raise HTTPException(404, detail="Invitation not found.")
-    if inv["invited_email"].lower()!=user["email"].lower(): raise HTTPException(403, detail="This invitation belongs to a different email address.")
-    if inv["status"]!="PENDING": raise HTTPException(400, detail="This invitation is no longer pending.")
-    if inv["expires_at"]<=now():
-        invitations.update_one({"_id":iid},{"$set":{"status":"EXPIRED"}})
-        raise HTTPException(400, detail="This invitation has expired.")
-    family=families.find_one({"_id":inv["family_id"]})
+
+    iid = oid(invitation_id)
+
+    inv = invitations.find_one({"_id": iid})
+
+    if not inv:
+        raise HTTPException(
+            404,
+            detail="Invitation not found."
+        )
+
+    if inv["invited_email"].lower() != user["email"].lower():
+        raise HTTPException(
+            403,
+            detail="This invitation belongs to a different email address."
+        )
+
+    if inv["status"] != "PENDING":
+        raise HTTPException(
+            400,
+            detail="This invitation is no longer pending."
+        )
+
+    if inv["expires_at"] <= now():
+        invitations.update_one(
+            {"_id": iid},
+            {"$set": {"status": "EXPIRED"}}
+        )
+
+        raise HTTPException(
+            400,
+            detail="This invitation has expired."
+        )
+
+    family = families.find_one({
+        "_id": inv["family_id"]
+    })
+
+    if not family:
+        raise HTTPException(
+            404,
+            detail="Family not found."
+        )
+
     if accept:
-        memberships.update_one({"family_id":inv["family_id"],"user_id":user["_id"]},
-            {"$setOnInsert":{"role":"MEMBER","joined_at":now()}},upsert=True)
-        invitations.update_one({"_id":iid},{"$set":{"status":"ACCEPTED","accepted_at":now()}})
-        make_notification(inv["invited_by"],"INVITATION_ACCEPTED",f'{user.get("first_name") or user["username"]} accepted your invitation to join {family["name"]}.',user["_id"],inv["family_id"],invitation_id=iid)
-        return {"success":True,"message":"You have joined the family successfully!","family":{"id":str(family["_id"]),"name":family["name"],"role":"MEMBER"}}
-    invitations.update_one({"_id":iid},{"$set":{"status":"DECLINED"}})
-    make_notification(inv["invited_by"],"INVITATION_DECLINED",f'{user.get("first_name") or user["username"]} declined your invitation to join {family["name"]}.',user["_id"],inv["family_id"],invitation_id=iid)
-    return {"success":True,"message":"Family invitation declined successfully."}
+
+        memberships.update_one(
+            {
+                "family_id": inv["family_id"],
+                "user_id": user["_id"]
+            },
+            {
+                "$setOnInsert": {
+                    "role": "MEMBER",
+                    "joined_at": now()
+                }
+            },
+            upsert=True
+        )
+
+        invitations.update_one(
+            {"_id": iid},
+            {
+                "$set": {
+                    "status": "ACCEPTED",
+                    "accepted_at": now()
+                }
+            }
+        )
+
+        make_notification(
+            inv["invited_by"],
+            "INVITATION_ACCEPTED",
+            f'{user.get("first_name") or user["username"]} accepted your invitation to join {family["name"]}.',
+            user["_id"],
+            inv["family_id"],
+            invitation_id=iid
+        )
+
+        return {
+            "success": True,
+            "message": "You have joined the family successfully!",
+            "family": {
+                "id": str(family["_id"]),
+                "name": family["name"],
+                "role": "MEMBER"
+            }
+        }
+
+    invitations.update_one(
+        {"_id": iid},
+        {"$set": {"status": "DECLINED"}}
+    )
+
+    make_notification(
+        inv["invited_by"],
+        "INVITATION_DECLINED",
+        f'{user.get("first_name") or user["username"]} declined your invitation to join {family["name"]}.',
+        user["_id"],
+        inv["family_id"],
+        invitation_id=iid
+    )
+
+    return {
+        "success": True,
+        "message": "Family invitation declined successfully."
+    }
+
 
 @app.post("/api/families/invitations/{invitation_id}/accept/")
-def accept_invitation(invitation_id: str, user=Depends(get_current_user)):
-    return process_invitation(invitation_id,user,True)
+def accept_invitation(
+    invitation_id: str,
+    user=Depends(get_current_user)
+):
+    return process_invitation(
+        invitation_id,
+        user,
+        True
+    )
+
 
 @app.post("/api/families/invitations/{invitation_id}/decline/")
-def decline_invitation(invitation_id: str, user=Depends(get_current_user)):
-    return process_invitation(invitation_id,user,False)
+def decline_invitation(
+    invitation_id: str,
+    user=Depends(get_current_user)
+):
+    return process_invitation(
+        invitation_id,
+        user,
+        False
+    )
+
+
+# --------------------------------------------------
+# DOCUMENT PERMISSIONS
+# --------------------------------------------------
 
 def can_access_document(doc, user_id):
-    if doc["owner_id"] == user_id: return True
-    return permissions.find_one({"document_id":doc["_id"],"user_id":user_id}) is not None
+
+    if doc["owner_id"] == user_id:
+        return True
+
+    return permissions.find_one({
+        "document_id": doc["_id"],
+        "user_id": user_id
+    }) is not None
+
+
+def get_document_or_404(document_id, user):
+
+    doc = documents.find_one({
+        "_id": oid(document_id)
+    })
+
+    if not doc or not can_access_document(doc, user["_id"]):
+        raise HTTPException(
+            404,
+            detail="Document not found."
+        )
+
+    if not doc.get("blob_pathname"):
+        raise HTTPException(
+            404,
+            detail="Document is not available in cloud storage."
+        )
+
+    return doc
+
+
+# --------------------------------------------------
+# DOCUMENT UPLOAD
+# --------------------------------------------------
 
 @app.post("/api/documents/", status_code=201)
-async def upload_document(title: str = Form(...), category: str = Form("other"),
-    visibility: str = Form("private"), family_id: Optional[str] = Form(None),
-    shared_with: Optional[list[str]] = Form(None), expiry_date: Optional[str] = Form(None),
-    file: UploadFile = File(...), user=Depends(get_current_user)):
-    ext=Path(file.filename or "").suffix.lower()
-    if ext not in {".pdf",".jpg",".jpeg",".png"}:
-        raise HTTPException(400, detail="Only PDF, JPG, JPEG and PNG files are allowed.")
-    content=await file.read()
-    if len(content)>10*1024*1024: raise HTTPException(400, detail="File size cannot exceed 10 MB.")
-    if visibility not in ("private","shared"): raise HTTPException(400, detail="Invalid document visibility.")
-    selected=[]
-    fid=None
-    if visibility=="private" and (family_id or shared_with):
-        raise HTTPException(400, detail="Private documents cannot have family sharing permissions.")
-    if visibility=="shared":
-        if not family_id or not shared_with: raise HTTPException(400, detail="Please select a family and at least one family member.")
-        fid=oid(family_id)
-        if not member_doc(fid,user["_id"]): raise HTTPException(403, detail="You are not a member of this family.")
-        try: selected=[oid(x.strip()) for raw in shared_with for x in raw.split(",") if x.strip()]
-        except Exception: raise HTTPException(400, detail="Invalid family member selection.")
-        if not selected or len(selected)!=len(set(selected)): raise HTTPException(400, detail="Select unique family members.")
-        valid={m["user_id"] for m in memberships.find({"family_id":fid,"user_id":{"$in":selected}})}
-        if valid!=set(selected) or user["_id"] in selected: raise HTTPException(400, detail="One or more selected users are invalid.")
-    safe_name=f"{ObjectId().hex}{ext}"
-    user_dir=UPLOAD_DIR/str(user["_id"]); user_dir.mkdir(parents=True,exist_ok=True)
-    path=user_dir/safe_name
-    path.write_bytes(content)
-    exp=None
+async def upload_document(
+    title: str = Form(...),
+    category: str = Form("other"),
+    visibility: str = Form("private"),
+    family_id: Optional[str] = Form(None),
+    shared_with: Optional[list[str]] = Form(None),
+    expiry_date: Optional[str] = Form(None),
+    file: UploadFile = File(...),
+    user=Depends(get_current_user)
+):
+
+    ext = Path(file.filename or "").suffix.lower()
+
+    if ext not in {".pdf", ".jpg", ".jpeg", ".png"}:
+        raise HTTPException(
+            400,
+            detail="Only PDF, JPG, JPEG and PNG files are allowed."
+        )
+
+    content = await file.read()
+
+    if not content:
+        raise HTTPException(
+            400,
+            detail="Please select a file to upload."
+        )
+
+    if len(content) > 4 * 1024 * 1024:
+        raise HTTPException(
+            400,
+            detail="File size cannot exceed 4 MB."
+        )
+
+    if visibility not in ("private", "shared"):
+        raise HTTPException(
+            400,
+            detail="Invalid document visibility."
+        )
+
+    selected = []
+    fid = None
+
+    if visibility == "private" and (family_id or shared_with):
+        raise HTTPException(
+            400,
+            detail="Private documents cannot have family sharing permissions."
+        )
+
+    if visibility == "shared":
+
+        if not family_id or not shared_with:
+            raise HTTPException(
+                400,
+                detail="Please select a family and at least one family member."
+            )
+
+        fid = oid(family_id)
+
+        if not member_doc(fid, user["_id"]):
+            raise HTTPException(
+                403,
+                detail="You are not a member of this family."
+            )
+
+        try:
+            selected = [
+                oid(x.strip())
+                for raw in shared_with
+                for x in raw.split(",")
+                if x.strip()
+            ]
+
+        except Exception:
+            raise HTTPException(
+                400,
+                detail="Invalid family member selection."
+            )
+
+        if not selected or len(selected) != len(set(selected)):
+            raise HTTPException(
+                400,
+                detail="Select unique family members."
+            )
+
+        valid = {
+            m["user_id"]
+            for m in memberships.find({
+                "family_id": fid,
+                "user_id": {"$in": selected}
+            })
+        }
+
+        if valid != set(selected) or user["_id"] in selected:
+            raise HTTPException(
+                400,
+                detail="One or more selected users are invalid."
+            )
+
+    # Validate expiry date.
+    exp = None
+
     if expiry_date:
-        try: exp=datetime.fromisoformat(expiry_date.replace("Z","+00:00"))
-        except ValueError: raise HTTPException(400,detail="Invalid expiry date.")
-        if exp.tzinfo is None: exp=exp.replace(tzinfo=timezone.utc)
-    doc={"owner_id":user["_id"],"title":title,"category":category,"visibility":visibility,
-        "family_id":fid,"original_filename":file.filename or safe_name,"file_path":str(path),
-        "file_size":len(content),"uploaded_at":now(),"expiry_date":exp}
-    did=documents.insert_one(doc).inserted_id
+        try:
+            exp = datetime.fromisoformat(
+                expiry_date.replace("Z", "+00:00")
+            )
+
+        except ValueError:
+            raise HTTPException(
+                400,
+                detail="Invalid expiry date."
+            )
+
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+
+    # Prepare unique private Blob pathname.
+    safe_name = f"{ObjectId().hex}{ext}"
+
+    blob_pathname = (
+        f"documents/{user['_id']}/{safe_name}"
+    )
+
+    content_type = (
+        mimetypes.guess_type(file.filename or safe_name)[0]
+        or "application/octet-stream"
+    )
+
+    # Upload to private Vercel Blob.
+    try:
+        uploaded = await blob.put_blob(
+            blob_pathname,
+            content,
+            access="private",
+            content_type=content_type
+        )
+
+    except Exception:
+        raise HTTPException(
+            502,
+            detail="Document upload failed. Please try again."
+        )
+
+    # Save metadata in MongoDB.
+    doc = {
+        "owner_id": user["_id"],
+        "title": title,
+        "category": category,
+        "visibility": visibility,
+        "family_id": fid,
+        "original_filename": file.filename or safe_name,
+        "blob_pathname": uploaded.pathname,
+        "file_size": len(content),
+        "uploaded_at": now(),
+        "expiry_date": exp
+    }
+
+    try:
+        did = documents.insert_one(doc).inserted_id
+
+    except Exception:
+        # Avoid leaving an unreferenced Blob if MongoDB insert fails.
+        try:
+            await blob.delete_blob(uploaded.pathname)
+        except Exception:
+            pass
+
+        raise HTTPException(
+            500,
+            detail="Document details could not be saved."
+        )
+
+    # Preserve family-sharing permissions and notifications.
     for uid in selected:
-        permissions.insert_one({"document_id":did,"family_id":fid,"user_id":uid,"granted_by":user["_id"],"granted_at":now()})
-        make_notification(uid,"DOCUMENT_SHARED",f'{user.get("first_name") or user["username"]} shared "{title}" with you.',user["_id"],fid,did)
-    return document_json({**doc,"_id":did})
+
+        permissions.insert_one({
+            "document_id": did,
+            "family_id": fid,
+            "user_id": uid,
+            "granted_by": user["_id"],
+            "granted_at": now()
+        })
+
+        make_notification(
+            uid,
+            "DOCUMENT_SHARED",
+            f'{user.get("first_name") or user["username"]} shared "{title}" with you.',
+            user["_id"],
+            fid,
+            did
+        )
+
+    return document_json({
+        **doc,
+        "_id": did
+    })
+
+
+# --------------------------------------------------
+# DOCUMENT LISTING
+# --------------------------------------------------
 
 @app.get("/api/documents/")
 def list_documents(user=Depends(get_current_user)):
-    docs=documents.find({"owner_id":user["_id"]}).sort("uploaded_at",DESCENDING)
-    return {"success":True,"documents":[document_json(d) for d in docs]}
+
+    docs = documents.find({
+        "owner_id": user["_id"]
+    }).sort("uploaded_at", DESCENDING)
+
+    return {
+        "success": True,
+        "documents": [
+            document_json(d)
+            for d in docs
+        ]
+    }
+
 
 @app.get("/api/documents/shared/")
 def shared_documents(user=Depends(get_current_user)):
-    ids=[p["document_id"] for p in permissions.find({"user_id":user["_id"]})]
-    docs=documents.find({"_id":{"$in":ids},"owner_id":{"$ne":user["_id"]}})
-    return [document_json(d) for d in docs]
 
-def get_document_or_404(document_id,user):
-    doc=documents.find_one({"_id":oid(document_id)})
-    if not doc or not can_access_document(doc,user["_id"]): raise HTTPException(404,detail="Document not found.")
-    if not Path(doc["file_path"]).is_file(): raise HTTPException(404,detail="Document file not found.")
-    return doc
+    ids = [
+        p["document_id"]
+        for p in permissions.find({
+            "user_id": user["_id"]
+        })
+    ]
+
+    docs = documents.find({
+        "_id": {"$in": ids},
+        "owner_id": {"$ne": user["_id"]}
+    })
+
+    return [
+        document_json(d)
+        for d in docs
+    ]
+
+
+# --------------------------------------------------
+# VIEW DOCUMENT
+# --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/view/")
-def view_document(document_id: str,user=Depends(get_current_user)):
-    doc=get_document_or_404(document_id,user)
-    return FileResponse(doc["file_path"],media_type=mimetypes.guess_type(doc["original_filename"])[0] or "application/octet-stream",filename=doc["original_filename"],content_disposition_type="inline")
+async def view_document(
+    document_id: str,
+    user=Depends(get_current_user)
+):
+
+    doc = get_document_or_404(
+        document_id,
+        user
+    )
+
+    try:
+        result = await blob.get_blob(
+            doc["blob_pathname"],
+            access="private"
+        )
+
+    except Exception:
+        raise HTTPException(
+            502,
+            detail="Unable to retrieve the document."
+        )
+
+    media_type = (
+        mimetypes.guess_type(doc["original_filename"])[0]
+        or "application/octet-stream"
+    )
+
+    filename = quote(
+        doc["original_filename"],
+        safe=""
+    )
+
+    return Response(
+        content=result.body,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": (
+                f"inline; filename*=UTF-8''{filename}"
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store"
+        }
+    )
+
+
+# --------------------------------------------------
+# DOWNLOAD DOCUMENT
+# --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/download/")
-def download_document(document_id: str,user=Depends(get_current_user)):
-    doc=get_document_or_404(document_id,user)
-    return FileResponse(doc["file_path"],media_type="application/octet-stream",filename=doc["original_filename"])
+async def download_document(
+    document_id: str,
+    user=Depends(get_current_user)
+):
+
+    doc = get_document_or_404(
+        document_id,
+        user
+    )
+
+    try:
+        result = await blob.get_blob(
+            doc["blob_pathname"],
+            access="private"
+        )
+
+    except Exception:
+        raise HTTPException(
+            502,
+            detail="Unable to download the document."
+        )
+
+    filename = quote(
+        doc["original_filename"],
+        safe=""
+    )
+
+    return Response(
+        content=result.body,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": (
+                f"attachment; filename*=UTF-8''{filename}"
+            ),
+            "Cache-Control": "private, no-store"
+        }
+    )
+
+
+# --------------------------------------------------
+# DELETE DOCUMENT
+# --------------------------------------------------
 
 @app.delete("/api/documents/{document_id}/")
-def delete_document(document_id: str,user=Depends(get_current_user)):
-    did=oid(document_id)
-    doc=documents.find_one({"_id":did,"owner_id":user["_id"]})
-    if not doc: raise HTTPException(404,detail="Document not found.")
-    Path(doc["file_path"]).unlink(missing_ok=True)
-    documents.delete_one({"_id":did}); permissions.delete_many({"document_id":did})
-    return {"success":True,"message":"Document deleted successfully!"}
+async def delete_document(
+    document_id: str,
+    user=Depends(get_current_user)
+):
+
+    did = oid(document_id)
+
+    doc = documents.find_one({
+        "_id": did,
+        "owner_id": user["_id"]
+    })
+
+    if not doc:
+        raise HTTPException(
+            404,
+            detail="Document not found."
+        )
+
+    blob_pathname = doc.get("blob_pathname")
+
+    if not blob_pathname:
+        raise HTTPException(
+            404,
+            detail="Document is not available in cloud storage."
+        )
+
+    try:
+        await blob.delete_blob(blob_pathname)
+
+    except Exception:
+        raise HTTPException(
+            502,
+            detail="Unable to delete the document from cloud storage."
+        )
+
+    documents.delete_one({
+        "_id": did
+    })
+
+    permissions.delete_many({
+        "document_id": did
+    })
+
+    return {
+        "success": True,
+        "message": "Document deleted successfully!"
+    }
+
+
+# --------------------------------------------------
+# NOTIFICATIONS AND EXPIRY REMINDERS
+# --------------------------------------------------
 
 @app.get("/api/notifications/")
 def get_notifications(user=Depends(get_current_user)):
-    # Create expiry reminders once per document and reminder window (14, 7, 2 days).
-    today=now().date()
-    for doc in documents.find({"owner_id":user["_id"],"expiry_date":{"$ne":None}}):
-        days=(doc["expiry_date"].date()-today).days
-        if days in (14,7,2):
-            exists=notifications.find_one({"recipient_id":user["_id"],"document_id":doc["_id"],"notification_type":"DOCUMENT_EXPIRY","reminder_days":days})
+
+    # Create expiry reminders for 14, 7 and 2 days.
+    today = now().date()
+
+    for doc in documents.find({
+        "owner_id": user["_id"],
+        "expiry_date": {"$ne": None}
+    }):
+
+        days = (
+            doc["expiry_date"].date() - today
+        ).days
+
+        if days in (14, 7, 2):
+
+            exists = notifications.find_one({
+                "recipient_id": user["_id"],
+                "document_id": doc["_id"],
+                "notification_type": "DOCUMENT_EXPIRY",
+                "reminder_days": days
+            })
+
             if not exists:
-                make_notification(user["_id"],"DOCUMENT_EXPIRY",f'"{doc["title"]}" expires in {days} days.',document_id=doc["_id"])
-                notifications.update_one({"recipient_id":user["_id"],"document_id":doc["_id"],"notification_type":"DOCUMENT_EXPIRY","reminder_days":{"$exists":False}},{"$set":{"reminder_days":days}})
-    items=list(notifications.find({"recipient_id":user["_id"]}).sort("created_at",DESCENDING))
-    return {"success":True,"unread_count":sum(not n["is_read"] for n in items),"notifications":[notification_json(n) for n in items]}
+
+                make_notification(
+                    user["_id"],
+                    "DOCUMENT_EXPIRY",
+                    f'"{doc["title"]}" expires in {days} days.',
+                    document_id=doc["_id"]
+                )
+
+                notifications.update_one(
+                    {
+                        "recipient_id": user["_id"],
+                        "document_id": doc["_id"],
+                        "notification_type": "DOCUMENT_EXPIRY",
+                        "reminder_days": {"$exists": False}
+                    },
+                    {
+                        "$set": {
+                            "reminder_days": days
+                        }
+                    }
+                )
+
+    items = list(
+        notifications.find({
+            "recipient_id": user["_id"]
+        }).sort("created_at", DESCENDING)
+    )
+
+    return {
+        "success": True,
+        "unread_count": sum(
+            not n["is_read"]
+            for n in items
+        ),
+        "notifications": [
+            notification_json(n)
+            for n in items
+        ]
+    }
+
 
 @app.patch("/api/notifications/{notification_id}/read/")
-def mark_notification_read(notification_id: str,user=Depends(get_current_user)):
-    result=notifications.update_one({"_id":oid(notification_id),"recipient_id":user["_id"]},{"$set":{"is_read":True}})
-    if not result.matched_count: raise HTTPException(404,detail="Notification not found.")
-    return {"success":True,"message":"Notification marked as read.","notification_id":notification_id,"is_read":True}
+def mark_notification_read(
+    notification_id: str,
+    user=Depends(get_current_user)
+):
+
+    result = notifications.update_one(
+        {
+            "_id": oid(notification_id),
+            "recipient_id": user["_id"]
+        },
+        {
+            "$set": {
+                "is_read": True
+            }
+        }
+    )
+
+    if not result.matched_count:
+        raise HTTPException(
+            404,
+            detail="Notification not found."
+        )
+
+    return {
+        "success": True,
+        "message": "Notification marked as read.",
+        "notification_id": notification_id,
+        "is_read": True
+    }
+
+
+# --------------------------------------------------
+# DATABASE INDEXES
+# --------------------------------------------------
 
 @app.on_event("startup")
 def create_indexes():
-    users.create_index([("email",ASCENDING)],unique=True)
-    users.create_index([("mobile_number",ASCENDING)],unique=True)
-    memberships.create_index([("family_id",ASCENDING),("user_id",ASCENDING)],unique=True)
-    permissions.create_index([("document_id",ASCENDING),("user_id",ASCENDING)],unique=True)
-    invitations.create_index([("invited_email",ASCENDING),("status",ASCENDING)])
+
+    users.create_index(
+        [("email", ASCENDING)],
+        unique=True
+    )
+
+    users.create_index(
+        [("mobile_number", ASCENDING)],
+        unique=True
+    )
+
+    memberships.create_index(
+        [
+            ("family_id", ASCENDING),
+            ("user_id", ASCENDING)
+        ],
+        unique=True
+    )
+
+    permissions.create_index(
+        [
+            ("document_id", ASCENDING),
+            ("user_id", ASCENDING)
+        ],
+        unique=True
+    )
+
+    invitations.create_index(
+        [
+            ("invited_email", ASCENDING),
+            ("status", ASCENDING)
+        ]
+    )
