@@ -978,7 +978,7 @@ async def upload_document(
             exp = exp.replace(tzinfo=timezone.utc)
 
     # Prepare unique private Blob pathname.
-    safe_name = f"{ObjectId().hex}{ext}"
+    safe_name = f"{str(ObjectId())}{ext}"
 
     blob_pathname = (
         f"documents/{user['_id']}/{safe_name}"
