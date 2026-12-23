@@ -195,3 +195,90 @@ dl{display:grid;gap:8px}dl div{display:flex;justify-content:space-between;gap:12
 .dashboard-main .dashboard-topbar,.dashboard-main.dark .dashboard-topbar{background:var(--ivory);color:var(--forest)}
 .dashboard-main.dark .dashboard-topbar{--ivory:#0B1F19;--forest:#F2EBDD}
 .dashboard-main .dashboard-topbar .dashboard-menu-button,.dashboard-main .dashboard-topbar .dashboard-notification-button{background:var(--paper);border-color:var(--line);color:var(--forest)}
+
+/* ========== compact phone layout (grid) ========== */
+@media (max-width:600px){
+html{scroll-padding-top:70px}
+body{font-size:.92rem;line-height:1.55;overflow-x:hidden}
+input,select{font-size:16px}
+h1,.hs-h{font-size:1.6rem}h2{font-size:1.3rem}h3{font-size:1rem}
+.container{width:calc(100% - 24px)}
+.section,.cta,.explore{padding:32px 0}
+.section-head{margin-bottom:18px}
+.btn,.auth-btn,.document-upload-btn{padding:9px 14px}
+.btn-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:14px 0}
+
+/* navbar */
+.nav-inner{min-height:58px;gap:8px}.nav-right{gap:6px}
+.nav-right .btn{padding:7px 9px;font-size:.78rem}
+
+/* hero */
+.hero2{padding:12px 0}
+.hs{padding:18px 14px 64px;gap:12px}
+.ha{--sc:.5;height:240px}
+.hs-trio{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.hs-trio li{flex-direction:column;text-align:center;gap:6px;font-size:.75rem}
+.hv .car-ctrl{bottom:12px;right:14px}
+
+/* content sections */
+.why-grid,.feature,.family-grid,.warranty-grid,.access-grid{gap:18px}
+.feature{padding:24px 0}
+.solution,.spotlight{padding:20px}
+.panel,.family-art{padding:14px}
+.warranty-card,.step{padding:14px}
+.problem-list,.ticks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.problem-list li{flex-direction:column;gap:6px;padding:12px;border:1px solid var(--line);border-radius:6px;background:var(--paper)}
+.steps,.explore-body .steps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.steps>li,.explore-body .steps>li{flex-direction:column;align-items:stretch}
+.step-arrow{display:none}
+.icon-tile,.step-icon,.new-icon,.pill-icon,.trio-ic{width:38px;height:38px}
+.devices{min-height:220px}.screen{height:160px;padding:12px}.phone.mini{width:110px}
+
+/* card grids */
+.pill-grid,.new-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px 10px;overflow:visible}
+.pill-cat,.new-card{flex-direction:column;align-items:flex-start;gap:8px;padding:12px;min-width:0}
+.pill-chev{display:none}
+.trending{margin-bottom:28px;gap:10px}
+
+/* explore */
+.explore-grid{gap:14px}
+.explore-nav{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.explore-nav a{padding:10px;gap:8px;font-size:.82rem;border:1px solid var(--line);border-radius:6px}
+.en-chev{display:none}
+.explore-body .section{padding:16px}
+
+/* footer */
+.footer{padding:32px 0 18px}
+.footer-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.footer-grid>:first-child{grid-column:1/-1}
+
+/* login / register */
+.auth-side{padding:14px}.auth-main{padding:18px 14px}.auth-card h1{font-size:1.5rem}
+
+/* dashboard */
+.dashboard-content{padding:16px 12px 40px}
+.dashboard-topbar{min-height:54px;padding:8px 12px}
+.welcome-section{padding:18px 14px}
+.dashboard-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;border:0;margin-bottom:20px}
+.dashboard-card{padding:12px;border:1px solid var(--line);border-radius:6px}
+.dashboard-card svg{margin-bottom:4px}
+.shelf,.sheets{grid-template-columns:repeat(2,minmax(0,1fr))}
+.shelf{gap:22px 10px}.sheets{gap:10px}
+.folder,.sheets button{padding:12px;min-width:0;overflow-wrap:anywhere}
+.vault-title{font-size:1.15rem;margin:24px 0 18px}
+.dashboard-quick-buttons{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.dashboard-quick-buttons button{padding:10px}
+.family-band{padding:18px;margin-top:24px}
+.dashboard-empty,.dashboard-placeholder{padding:28px 14px}
+.dashboard-notification-dropdown{position:fixed;top:60px;left:12px;right:12px;width:auto}
+}
+
+/* ---------- keep the EasyDocs name visible at the top ---------- */
+.navbar .logo,.navbar .logo-name{flex:none;white-space:nowrap}
+@media (max-width:899px){
+/* dashboard: the sidebar (with the brand) is hidden, so show the name in the top bar */
+.dashboard-topbar::after{content:"EasyDocs";position:absolute;left:66px;top:50%;transform:translateY(-50%);font:600 1.25rem var(--head);color:var(--forest)}
+}
+@media (max-width:360px){
+.navbar .nav-inner{flex-wrap:wrap;padding:8px 0}
+}

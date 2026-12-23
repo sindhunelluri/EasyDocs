@@ -110,6 +110,7 @@ export default function Dashboard() {
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('identity');
   const [selectedFile, setSelectedFile] = useState(null);
+  const [expiryDate, setExpiryDate] = useState('');
 
   const [sharedDocuments, setSharedDocuments] = useState([]);
 const [families, setFamilies] = useState([]);
@@ -461,6 +462,9 @@ const handleUpload = async (event) => {
   formData.append('category', category);
   formData.append('visibility', visibility);
   formData.append('file', selectedFile);
+  if (expiryDate) {
+    formData.append('expiry_date', expiryDate);
+  }
 
   if (visibility === 'shared') {
     formData.append('family_id', selectedFamily);
@@ -480,6 +484,7 @@ const handleUpload = async (event) => {
     setTitle('');
     setCategory('identity');
     setSelectedFile(null);
+    setExpiryDate('');
     setVisibility('private');
     setSelectedFamily('');
     setSelectedMembers([]);
@@ -703,7 +708,20 @@ const handleUpload = async (event) => {
     )}
   </>
 )}
+<div className="document-form-group">
+  <label>Document Expiry Date (Optional)</label>
 
+  <input
+    type="date"
+    value={expiryDate}
+    min={new Date().toISOString().split('T')[0]}
+    onChange={(e) => setExpiryDate(e.target.value)}
+  />
+
+  <small>
+    Select the expiry date to receive reminders before your document expires.
+  </small>
+</div>
         <div className="document-form-group">
           <label>Select Document</label>
 
