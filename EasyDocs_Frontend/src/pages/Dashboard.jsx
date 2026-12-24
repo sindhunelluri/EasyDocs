@@ -1,3 +1,4 @@
+
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
@@ -5,6 +6,7 @@ import {
   getMyProfile,
   getDocuments,
   uploadDocument,
+  replaceDocument,
   downloadDocument,
   deleteDocument,
   viewDocument,
@@ -23,6 +25,7 @@ import {
 
 import {
   FileText,
+  CloudUpload,
   ShieldCheck,
   Users,
   Bell,
@@ -65,7 +68,6 @@ const categories = [
   { value: 'other', label: 'Other Documents' },
 ];
 
-
 const navigationItems = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'documents', label: 'My Documents', icon: FolderOpen },
@@ -76,10 +78,16 @@ const navigationItems = [
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
-
 const folderIcons = {
-  identity: Fingerprint, education: GraduationCap, financial: Landmark, property: Home,
-  vehicle: Car, bills: Receipt, warranty: Package, insurance: ShieldPlus, other: FolderOpen,
+  identity: Fingerprint,
+  education: GraduationCap,
+  financial: Landmark,
+  property: Home,
+  vehicle: Car,
+  bills: Receipt,
+  warranty: Package,
+  insurance: ShieldPlus,
+  other: FolderOpen,
 };
 
 const categoryLabel = (value) =>
@@ -87,7 +95,12 @@ const categoryLabel = (value) =>
 
 function FileType({ name = '' }) {
   const ext = name.includes('.') ? name.split('.').pop().toUpperCase() : 'FILE';
-  return <div className="file-type" aria-hidden="true">{ext.slice(0, 4)}</div>;
+
+  return (
+    <div className="file-type" aria-hidden="true">
+      {ext.slice(0, 4)}
+    </div>
+  );
 }
 
 export default function Dashboard() {
@@ -112,279 +125,295 @@ export default function Dashboard() {
   const [selectedFile, setSelectedFile] = useState(null);
   const [expiryDate, setExpiryDate] = useState('');
 
+  // Replace document states
+  const [replacingDocument, setReplacingDocument] = useState(null);
+  const [replacementFile, setReplacementFile] = useState(null);
+  const [replacementExpiryDate, setReplacementExpiryDate] = useState('');
+  const [replacing, setReplacing] = useState(false);
+
   const [sharedDocuments, setSharedDocuments] = useState([]);
-const [families, setFamilies] = useState([]);
-const [familyMembers, setFamilyMembers] = useState([]);
+  const [families, setFamilies] = useState([]);
+  const [familyMembers, setFamilyMembers] = useState([]);
 
-const [visibility, setVisibility] = useState('private');
-const [selectedFamily, setSelectedFamily] = useState('');
-const [selectedMembers, setSelectedMembers] = useState([]);
+  const [visibility, setVisibility] = useState('private');
+  const [selectedFamily, setSelectedFamily] = useState('');
+  const [selectedMembers, setSelectedMembers] = useState([]);
 
-const [loadingFamilies, setLoadingFamilies] = useState(false);
-const [familyName, setFamilyName] = useState('');
-const [inviteEmail, setInviteEmail] = useState('');
-const [managementFamilyId, setManagementFamilyId] = useState('');
-const [managementMembers, setManagementMembers] = useState([]);
-const [familyActionLoading, setFamilyActionLoading] = useState(false);
-// Notification states
-const [notifications, setNotifications] = useState([]);
-const [unreadCount, setUnreadCount] = useState(0);
-const [notificationOpen, setNotificationOpen] = useState(false);
-const [notificationLoading, setNotificationLoading] = useState(false);
+  const [loadingFamilies, setLoadingFamilies] = useState(false);
+  const [familyName, setFamilyName] = useState('');
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [managementFamilyId, setManagementFamilyId] = useState('');
+  const [managementMembers, setManagementMembers] = useState([]);
+  const [familyActionLoading, setFamilyActionLoading] = useState(false);
 
-// Family invitation states
-const [pendingInvitations, setPendingInvitations] = useState([]);
-const [invitationActionLoading, setInvitationActionLoading] = useState(null);
+  // Notification states
+  const [notifications, setNotifications] = useState([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [notificationOpen, setNotificationOpen] = useState(false);
+  const [notificationLoading, setNotificationLoading] = useState(false);
+
+  // Family invitation states
+  const [pendingInvitations, setPendingInvitations] = useState([]);
+  const [invitationActionLoading, setInvitationActionLoading] = useState(null);
 
   const [query, setQuery] = useState('');
+
   const [theme, setTheme] = useState(() => {
-    try { return localStorage.getItem('easydocs_theme') || 'light'; } catch { return 'light'; }
+    try {
+      return localStorage.getItem('easydocs_theme') || 'light';
+    } catch {
+      return 'light';
+    }
   });
 
   const toggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
+
     setTheme(next);
-    try { localStorage.setItem('easydocs_theme', next); } catch { /* theme just isn't remembered */ }
+
+    try {
+      localStorage.setItem('easydocs_theme', next);
+    } catch {
+      // Theme just isn't remembered.
+    }
   };
+
   const [filter, setFilter] = useState('all');
 
   async function loadDocuments() {
     const data = await getDocuments();
-    // The API may return a list, or an object that holds the list
-    setDocuments(Array.isArray(data) ? data : data?.documents || []);
+
+    setDocuments(
+      Array.isArray(data) ? data : data?.documents || []
+    );
   }
 
   async function loadFamilies() {
-  setLoadingFamilies(true);
+    setLoadingFamilies(true);
 
-  try {
-    const data = await getMyFamilies();
+    try {
+      const data = await getMyFamilies();
 
-    setFamilies(
-      Array.isArray(data)
-        ? data
-        : data.families || []
+      setFamilies(
+        Array.isArray(data)
+          ? data
+          : data.families || []
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoadingFamilies(false);
+    }
+  }
+
+  async function loadSharedDocuments() {
+    try {
+      const data = await getSharedDocuments();
+
+      setSharedDocuments(
+        Array.isArray(data)
+          ? data
+          : data.documents || []
+      );
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  // Load notifications
+  async function loadNotifications() {
+    try {
+      setNotificationLoading(true);
+
+      const data = await getNotifications();
+
+      setNotifications(data.notifications || []);
+      setUnreadCount(data.unread_count || 0);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setNotificationLoading(false);
+    }
+  }
+
+  // Load pending family invitations
+  async function loadPendingInvitations() {
+    try {
+      const data = await getPendingFamilyInvitations();
+
+      setPendingInvitations(data.invitations || []);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  // Open or close notification dropdown
+  const handleNotificationToggle = async () => {
+    const willOpen = !notificationOpen;
+
+    setNotificationOpen(willOpen);
+
+    if (willOpen) {
+      await Promise.all([
+        loadNotifications(),
+        loadPendingInvitations(),
+      ]);
+    }
+  };
+
+  // Mark notification as read
+  const handleMarkNotificationRead = async (notificationId) => {
+    try {
+      await markNotificationRead(notificationId);
+      await loadNotifications();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  // Accept family invitation
+  const handleAcceptInvitation = async (invitationId) => {
+    try {
+      setInvitationActionLoading(invitationId);
+
+      await acceptFamilyInvitation(invitationId);
+
+      setSuccess('You joined the family successfully!');
+
+      await Promise.all([
+        loadNotifications(),
+        loadPendingInvitations(),
+        loadFamilies(),
+      ]);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setInvitationActionLoading(null);
+    }
+  };
+
+  // Decline family invitation
+  const handleDeclineInvitation = async (invitationId) => {
+    try {
+      setInvitationActionLoading(invitationId);
+
+      await declineFamilyInvitation(invitationId);
+
+      setSuccess('Family invitation declined.');
+
+      await Promise.all([
+        loadNotifications(),
+        loadPendingInvitations(),
+      ]);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setInvitationActionLoading(null);
+    }
+  };
+
+  const handleCreateFamily = async (event) => {
+    event.preventDefault();
+
+    setError('');
+    setSuccess('');
+
+    if (!familyName.trim()) {
+      setError('Please enter a family name.');
+      return;
+    }
+
+    try {
+      setFamilyActionLoading(true);
+
+      await createFamily(familyName.trim());
+      await loadFamilies();
+
+      setFamilyName('');
+
+      setSuccess('Family created successfully!');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setFamilyActionLoading(false);
+    }
+  };
+
+  const handleInviteMember = async (event) => {
+    event.preventDefault();
+
+    setError('');
+    setSuccess('');
+
+    if (!managementFamilyId) {
+      setError('Please select a family.');
+      return;
+    }
+
+    if (!inviteEmail.trim()) {
+      setError('Please enter the member email address.');
+      return;
+    }
+
+    try {
+      setFamilyActionLoading(true);
+
+      await inviteFamilyMember(
+        managementFamilyId,
+        inviteEmail.trim()
+      );
+
+      setInviteEmail('');
+
+      setSuccess('Family invitation sent successfully!');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setFamilyActionLoading(false);
+    }
+  };
+
+  async function handleFamilyChange(event) {
+    const familyId = event.target.value;
+
+    setSelectedFamily(familyId);
+    setSelectedMembers([]);
+    setFamilyMembers([]);
+
+    if (!familyId) return;
+
+    try {
+      const data = await getFamilyMembers(familyId);
+      setFamilyMembers(data.members || []);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function handleManagementFamilyChange(event) {
+    const familyId = event.target.value;
+
+    setManagementFamilyId(familyId);
+    setManagementMembers([]);
+    setError('');
+
+    if (!familyId) return;
+
+    try {
+      const data = await getFamilyMembers(familyId);
+      setManagementMembers(data.members || []);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  const handleMemberSelection = (memberId) => {
+    setSelectedMembers((previous) =>
+      previous.includes(memberId)
+        ? previous.filter((id) => id !== memberId)
+        : [...previous, memberId]
     );
-  } catch (err) {
-    setError(err.message);
-  } finally {
-    setLoadingFamilies(false);
-  }
-}
-
-async function loadSharedDocuments() {
-  try {
-    const data = await getSharedDocuments();
-
-    setSharedDocuments(
-      Array.isArray(data)
-        ? data
-        : data.documents || []
-    );
-  } catch (err) {
-    setError(err.message);
-  }
-}
-
-
-// Load notifications
-async function loadNotifications() {
-  try {
-    setNotificationLoading(true);
-
-    const data = await getNotifications();
-
-    setNotifications(data.notifications || []);
-    setUnreadCount(data.unread_count || 0);
-  } catch (err) {
-    setError(err.message);
-  } finally {
-    setNotificationLoading(false);
-  }
-}
-
-// Load pending family invitations
-async function loadPendingInvitations() {
-  try {
-    const data = await getPendingFamilyInvitations();
-
-    setPendingInvitations(data.invitations || []);
-  } catch (err) {
-    setError(err.message);
-  }
-}
-
-// Open or close notification dropdown
-const handleNotificationToggle = async () => {
-  const willOpen = !notificationOpen;
-
-  setNotificationOpen(willOpen);
-
-  if (willOpen) {
-    await Promise.all([
-      loadNotifications(),
-      loadPendingInvitations(),
-    ]);
-  }
-};
-
-// Mark notification as read
-const handleMarkNotificationRead = async (notificationId) => {
-  try {
-    await markNotificationRead(notificationId);
-    await loadNotifications();
-  } catch (err) {
-    setError(err.message);
-  }
-};
-
-// Accept family invitation
-const handleAcceptInvitation = async (invitationId) => {
-  try {
-    setInvitationActionLoading(invitationId);
-
-    await acceptFamilyInvitation(invitationId);
-
-    setSuccess('You joined the family successfully!');
-
-    await Promise.all([
-      loadNotifications(),
-      loadPendingInvitations(),
-      loadFamilies(),
-    ]);
-  } catch (err) {
-    setError(err.message);
-  } finally {
-    setInvitationActionLoading(null);
-  }
-};
-
-// Decline family invitation
-const handleDeclineInvitation = async (invitationId) => {
-  try {
-    setInvitationActionLoading(invitationId);
-
-    await declineFamilyInvitation(invitationId);
-
-    setSuccess('Family invitation declined.');
-
-    await Promise.all([
-      loadNotifications(),
-      loadPendingInvitations(),
-    ]);
-  } catch (err) {
-    setError(err.message);
-  } finally {
-    setInvitationActionLoading(null);
-  }
-};
-
-
-const handleCreateFamily = async (event) => {
-  event.preventDefault();
-
-  setError('');
-  setSuccess('');
-
-  if (!familyName.trim()) {
-    setError('Please enter a family name.');
-    return;
-  }
-
-  try {
-    setFamilyActionLoading(true);
-
-    await createFamily(familyName.trim());
-    await loadFamilies();
-
-    setFamilyName('');
-
-    setSuccess('Family created successfully!');
-  } catch (err) {
-    setError(err.message);
-  } finally {
-    setFamilyActionLoading(false);
-  }
-};
-
-
-const handleInviteMember = async (event) => {
-  event.preventDefault();
-
-  setError('');
-  setSuccess('');
-
-  if (!managementFamilyId) {
-    setError('Please select a family.');
-    return;
-  }
-
-  if (!inviteEmail.trim()) {
-    setError('Please enter the member email address.');
-    return;
-  }
-
-  try {
-    setFamilyActionLoading(true);
-
-    await inviteFamilyMember(
-      managementFamilyId,
-      inviteEmail.trim()
-    );
-
-    setInviteEmail('');
-
-    setSuccess('Family invitation sent successfully!');
-  } catch (err) {
-    setError(err.message);
-  } finally {
-    setFamilyActionLoading(false);
-  }
-};
-
-
-async function handleFamilyChange(event) {
-  const familyId = event.target.value;
-
-  setSelectedFamily(familyId);
-  setSelectedMembers([]);
-  setFamilyMembers([]);
-
-  if (!familyId) return;
-
-  try {
-    const data = await getFamilyMembers(familyId);
-    setFamilyMembers(data.members || []);
-  } catch (err) {
-    setError(err.message);
-  }
-}
-
-async function handleManagementFamilyChange(event) {
-  const familyId = event.target.value;
-
-  setManagementFamilyId(familyId);
-  setManagementMembers([]);
-  setError('');
-
-  if (!familyId) return;
-
-  try {
-    const data = await getFamilyMembers(familyId);
-    setManagementMembers(data.members || []);
-  } catch (err) {
-    setError(err.message);
-  }
-}
-
-
-const handleMemberSelection = (memberId) => {
-  setSelectedMembers((previous) =>
-    previous.includes(memberId)
-      ? previous.filter((id) => id !== memberId)
-      : [...previous, memberId]
-  );
-};
+  };
 
   useEffect(() => {
     async function loadDashboard() {
@@ -395,8 +424,11 @@ const handleMemberSelection = (memberId) => {
         await loadDocuments();
         await loadFamilies();
         await loadSharedDocuments();
-        // These handle their own errors, so a failure here never logs you out
-        await Promise.all([loadNotifications(), loadPendingInvitations()]);
+
+        await Promise.all([
+          loadNotifications(),
+          loadPendingInvitations(),
+        ]);
       } catch (err) {
         setError(err.message);
         sessionStorage.clear();
@@ -410,10 +442,10 @@ const handleMemberSelection = (memberId) => {
   }, [navigate]);
 
   useEffect(() => {
-  if (activeSection === 'shared') {
-    loadSharedDocuments();
-  }
-}, [activeSection]);
+    if (activeSection === 'shared') {
+      loadSharedDocuments();
+    }
+  }, [activeSection]);
 
   const handleLogout = () => {
     sessionStorage.clear();
@@ -427,83 +459,142 @@ const handleMemberSelection = (memberId) => {
     setSuccess('');
   };
 
-  
-const handleUpload = async (event) => {
-  event.preventDefault();
+  const handleUpload = async (event) => {
+    event.preventDefault();
 
-  setError('');
-  setSuccess('');
+    setError('');
+    setSuccess('');
 
-  if (!selectedFile) {
-    setError('Please select a document to upload.');
-    return;
-  }
-
-  if (selectedFile.size > 10 * 1024 * 1024) {
-    setError('File size cannot exceed 10 MB.');
-    return;
-  }
-
-  if (visibility === 'shared') {
-    if (!selectedFamily) {
-      setError('Please select a family.');
+    if (!selectedFile) {
+      setError('Please select a document to upload.');
       return;
     }
 
-    if (selectedMembers.length === 0) {
-      setError('Please select at least one family member.');
+    if (selectedFile.size > 4 * 1024 * 1024) {
+      setError('File size cannot exceed 4 MB.');
       return;
     }
-  }
 
-  const formData = new FormData();
+    if (visibility === 'shared') {
+      if (!selectedFamily) {
+        setError('Please select a family.');
+        return;
+      }
 
-  formData.append('title', title);
-  formData.append('category', category);
-  formData.append('visibility', visibility);
-  formData.append('file', selectedFile);
-  if (expiryDate) {
-    formData.append('expiry_date', expiryDate);
-  }
+      if (selectedMembers.length === 0) {
+        setError('Please select at least one family member.');
+        return;
+      }
+    }
 
-  if (visibility === 'shared') {
-    formData.append('family_id', selectedFamily);
+    const formData = new FormData();
 
-    selectedMembers.forEach((memberId) => {
-      formData.append('shared_with', memberId);
-    });
-  }
+    formData.append('title', title);
+    formData.append('category', category);
+    formData.append('visibility', visibility);
+    formData.append('file', selectedFile);
 
-  try {
-    setUploading(true);
+    if (expiryDate) {
+      formData.append('expiry_date', expiryDate);
+    }
 
-    await uploadDocument(formData);
+    if (visibility === 'shared') {
+      formData.append('family_id', selectedFamily);
 
-    await loadDocuments();
+      selectedMembers.forEach((memberId) => {
+        formData.append('shared_with', memberId);
+      });
+    }
 
-    setTitle('');
-    setCategory('identity');
-    setSelectedFile(null);
-    setExpiryDate('');
-    setVisibility('private');
-    setSelectedFamily('');
-    setSelectedMembers([]);
-    setFamilyMembers([]);
+    try {
+      setUploading(true);
 
-    event.target.reset();
+      await uploadDocument(formData);
 
-    setSuccess(
-      visibility === 'shared'
-        ? 'Document uploaded and shared successfully!'
-        : 'Document uploaded successfully!'
+      await loadDocuments();
+
+      setTitle('');
+      setCategory('identity');
+      setSelectedFile(null);
+      setExpiryDate('');
+      setVisibility('private');
+      setSelectedFamily('');
+      setSelectedMembers([]);
+      setFamilyMembers([]);
+
+      event.target.reset();
+
+      setSuccess(
+        visibility === 'shared'
+          ? 'Document uploaded and shared successfully!'
+          : 'Document uploaded successfully!'
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  // Replace document
+  const handleReplaceDocument = async (event) => {
+    event.preventDefault();
+
+    setError('');
+    setSuccess('');
+
+    if (!replacingDocument) return;
+
+    if (!replacementFile) {
+      setError('Please select a replacement document.');
+      return;
+    }
+
+    if (replacementFile.size > 4 * 1024 * 1024) {
+      setError('File size cannot exceed 4 MB.');
+      return;
+    }
+
+    const formData = new FormData();
+
+    formData.append('file', replacementFile);
+
+    if (replacementExpiryDate) {
+      formData.append('expiry_date', replacementExpiryDate);
+    }
+
+    try {
+      setReplacing(true);
+
+      await replaceDocument(replacingDocument.id, formData);
+
+      await loadDocuments();
+
+      setReplacingDocument(null);
+      setReplacementFile(null);
+      setReplacementExpiryDate('');
+
+      setSuccess('Document replaced successfully!');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setReplacing(false);
+    }
+  };
+
+  const openReplaceForm = (document) => {
+    setReplacingDocument(document);
+    setReplacementFile(null);
+
+    setReplacementExpiryDate(
+      document.expiry_date
+        ? String(document.expiry_date).slice(0, 10)
+        : ''
     );
-  } catch (err) {
-    setError(err.message);
-  } finally {
-    setUploading(false);
-  }
-};
 
+    setError('');
+    setSuccess('');
+  };
 
   const handleDownload = async (document) => {
     try {
@@ -641,87 +732,89 @@ const handleUpload = async (event) => {
         </div>
 
         <div className="document-form-group">
-  <label>Document Access</label>
+          <label>Document Access</label>
 
-  <select
-    value={visibility}
-    onChange={(e) => {
-      setVisibility(e.target.value);
-      setSelectedFamily('');
-      setSelectedMembers([]);
-      setFamilyMembers([]);
-    }}
-  >
-    <option value="private">Private - Only me</option>
-    <option value="shared">Shared - Selected family members</option>
-  </select>
+          <select
+            value={visibility}
+            onChange={(e) => {
+              setVisibility(e.target.value);
+              setSelectedFamily('');
+              setSelectedMembers([]);
+              setFamilyMembers([]);
+            }}
+          >
+            <option value="private">Private - Only me</option>
+            <option value="shared">Shared - Selected family members</option>
+          </select>
 
-  <small>
-    Private documents are visible only to you.
-    Shared documents are accessible to the family members you select.
-  </small>
-</div>
+          <small>
+            Private documents are visible only to you.
+            Shared documents are accessible to the family members you select.
+          </small>
+        </div>
 
-{visibility === 'shared' && (
-  <>
-    <div className="document-form-group">
-      <label>Select Family</label>
+        {visibility === 'shared' && (
+          <>
+            <div className="document-form-group">
+              <label>Select Family</label>
 
-      <select
-        value={selectedFamily}
-        onChange={handleFamilyChange}
-        required
-      >
-        <option value="">Choose a family</option>
+              <select
+                value={selectedFamily}
+                onChange={handleFamilyChange}
+                required
+              >
+                <option value="">Choose a family</option>
 
-        {families.map((family) => (
-          <option key={family.id} value={family.id}>
-            {family.name}
-          </option>
-        ))}
-      </select>
-    </div>
+                {families.map((family) => (
+                  <option key={family.id} value={family.id}>
+                    {family.name}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-    {selectedFamily && (
-      <div className="document-form-group">
-        <label>Select Family Members</label>
+            {selectedFamily && (
+              <div className="document-form-group">
+                <label>Select Family Members</label>
 
-        {familyMembers
-          .filter((member) => member.id !== user.id)
-          .map((member) => (
-            <label key={member.id}>
-              <input
-                type="checkbox"
-                checked={selectedMembers.includes(member.id)}
-                onChange={() => handleMemberSelection(member.id)}
-              />
-              {member.first_name || member.username} ({member.email})
-            </label>
-          ))}
+                {familyMembers
+                  .filter((member) => member.id !== user.id)
+                  .map((member) => (
+                    <label key={member.id}>
+                      <input
+                        type="checkbox"
+                        checked={selectedMembers.includes(member.id)}
+                        onChange={() => handleMemberSelection(member.id)}
+                      />
+                      {member.first_name || member.username} ({member.email})
+                    </label>
+                  ))}
 
-        {familyMembers.filter(
-          (member) => member.id !== user.id
-        ).length === 0 && (
-          <small>No other family members found.</small>
+                {familyMembers.filter(
+                  (member) => member.id !== user.id
+                ).length === 0 && (
+                  <small>No other family members found.</small>
+                )}
+              </div>
+            )}
+          </>
         )}
-      </div>
-    )}
-  </>
-)}
-<div className="document-form-group">
-  <label>Document Expiry Date (Optional)</label>
 
-  <input
-    type="date"
-    value={expiryDate}
-    min={new Date().toISOString().split('T')[0]}
-    onChange={(e) => setExpiryDate(e.target.value)}
-  />
+        <div className="document-form-group">
+          <label>Document Expiry Date (Optional)</label>
 
-  <small>
-    Select the expiry date to receive reminders before your document expires.
-  </small>
-</div>
+          <input
+            type="date"
+            value={expiryDate}
+            min={new Date().toISOString().split('T')[0]}
+            onChange={(e) => setExpiryDate(e.target.value)}
+          />
+
+          <small>
+            Select the expiry date to receive reminders before your document expires.
+          </small>
+        </div>
+
         <div className="document-form-group">
           <label>Select Document</label>
 
@@ -735,7 +828,7 @@ const handleUpload = async (event) => {
           />
 
           <small>
-            PDF, JPG, JPEG or PNG. Maximum 10 MB.
+            PDF, JPG, JPEG or PNG. Maximum 4 MB.
           </small>
         </div>
 
@@ -763,7 +856,9 @@ const handleUpload = async (event) => {
   const visibleDocuments = documents.filter(
     (item) =>
       (filter === 'all' || item.category === filter) &&
-      `${item.title} ${item.original_filename}`.toLowerCase().includes(query.trim().toLowerCase())
+      `${item.title} ${item.original_filename}`
+        .toLowerCase()
+        .includes(query.trim().toLowerCase())
   );
 
   const openCategory = (value) => {
@@ -806,24 +901,270 @@ const handleUpload = async (event) => {
         </div>
       ) : (
         <>
-        <div className="library-tools">
-          <label className="search-demo">
-            <Search size={18} />
-            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search by title or file name" aria-label="Search documents" />
-          </label>
-          <select value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter by category">
-            <option value="all">All categories</option>
-            {categories.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </select>
-        </div>
-        {visibleDocuments.length === 0 && <p>No documents match. Try another search or category.</p>}
-        <div className="documents-list">
-          {visibleDocuments.map((document) => (
-            <div
-              className="document-item"
-              key={document.id}
+          <div className="library-tools">
+            <label className="search-demo">
+              <Search size={18} />
+
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search by title or file name"
+                aria-label="Search documents"
+              />
+            </label>
+
+            <select
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              aria-label="Filter by category"
             >
+              <option value="all">All categories</option>
+
+              {categories.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {visibleDocuments.length === 0 && (
+            <p>No documents match. Try another search or category.</p>
+          )}
+
+          <div className="documents-list">
+            {visibleDocuments.map((document) => (
+              <div
+                className="document-item"
+                key={document.id}
+              >
+                <FileType name={document.original_filename} />
+
+                <div className="document-item-info">
+                  <h3>{document.title}</h3>
+
+                  <p>
+                    {categories.find(
+                      (item) => item.value === document.category
+                    )?.label || 'Other Documents'}
+                  </p>
+
+                  {document.expiry_date && (
+                    <small>
+                      Expiry Date:{' '}
+                      {new Date(document.expiry_date).toLocaleDateString('en-IN')}
+                    </small>
+                  )}
+
+                  <small>
+                    {document.original_filename}
+                    {document.visibility &&
+                      (document.visibility === 'shared'
+                        ? ' (Shared with family)'
+                        : ' (Private)')}
+                  </small>
+                </div>
+
+                <div className="document-item-actions">
+                  <button
+                    type="button"
+                    onClick={() => handleView(document)}
+                    title="View document"
+                  >
+                    <Eye size={18} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openReplaceForm(document)}
+                    title="Replace document"
+                  >
+                    <Upload size={18} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleDownload(document)}
+                    title="Download document"
+                  >
+                    <Download size={18} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleShare(document)}
+                    title="Share document"
+                  >
+                    <Share2 size={18} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(document.id)}
+                    title="Delete document"
+                  >
+                    <Trash2 size={18} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </section>
+  );
+
+  const renderOverview = () => (
+    <>
+      <section className="welcome-section">
+        <div>
+          <h1>{user.first_name || user.username}’s family vault</h1>
+
+          <p>
+            Documents on file: {documents.length}. Shared with you:{' '}
+            {sharedDocuments.length}. Families: {families.length}.
+          </p>
+
+          <button
+            type="button"
+            className="btn btn-light"
+            onClick={() => handleNavigation('upload')}
+          >
+            <Upload size={18} />
+            File a new document
+          </button>
+        </div>
+
+        <ShieldCheck size={110} strokeWidth={1} />
+      </section>
+
+      {(pendingInvitations.length > 0 || unreadCount > 0) && (
+        <button
+          type="button"
+          className="attention"
+          onClick={() => !notificationOpen && handleNotificationToggle()}
+        >
+          <span>
+            Invitations waiting: {pendingInvitations.length}.
+            Unread notifications: {unreadCount}.
+          </span>
+
+          <b>Review</b>
+        </button>
+      )}
+
+      <h2 className="vault-title">Your folders</h2>
+
+      <ul className="shelf">
+        {categories.map((cat) => {
+          const Icon = folderIcons[cat.value];
+
+          const count = documents.filter(
+            (item) => item.category === cat.value
+          ).length;
+
+          return (
+            <li key={cat.value}>
+              <button
+                type="button"
+                className={count ? 'folder filled' : 'folder'}
+                onClick={() => openCategory(cat.value)}
+              >
+                <Icon size={24} />
+                <strong>{cat.label}</strong>
+                <small>{count ? `Files: ${count}` : 'Empty'}</small>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+
+      <h2 className="vault-title">Your documents</h2>
+
+      {documents.length === 0 && (
+        <p>
+          Nothing filed yet. Start with an identity card or a warranty bill.
+        </p>
+      )}
+
+      <ul className="sheets">
+        {documents.slice(0, 4).map((item) => (
+          <li key={item.id}>
+            <button
+              type="button"
+              onClick={() => handleView(item)}
+            >
+              <FileType name={item.original_filename} />
+              <strong>{item.title}</strong>
+              <small>{categoryLabel(item.category)}</small>
+            </button>
+          </li>
+        ))}
+      </ul>
+
+      <section className="family-band">
+        <div>
+          <h2>Your family circle</h2>
+
+          <p>
+            <Lock size={16} />
+            Private documents stay with you. Only the members you select can open a shared one.
+          </p>
+        </div>
+
+        <div className="family-tags">
+          {families.map((family) => (
+            <button
+              type="button"
+              key={family.id}
+              onClick={() => handleNavigation('family')}
+            >
+              <Users size={16} />
+              {family.name} ({family.role})
+            </button>
+          ))}
+
+          <button
+            type="button"
+            onClick={() => handleNavigation('family')}
+          >
+            Manage family
+          </button>
+        </div>
+      </section>
+    </>
+  );
+
+  const renderSharedDocuments = () => (
+    <section className="my-documents-section">
+      <div className="document-section-heading">
+        <div>
+          <h2>Shared with Me</h2>
+
+          <p>
+            Documents your family members have shared with you.
+          </p>
+        </div>
+
+        <Users size={28} />
+      </div>
+
+      {sharedDocuments.length === 0 ? (
+        <div className="dashboard-empty">
+          <FolderOpen size={42} />
+
+          <h2>No shared documents yet</h2>
+
+          <p>
+            Documents shared with you by your family members
+            will appear here.
+          </p>
+        </div>
+      ) : (
+        <div className="documents-list">
+          {sharedDocuments.map((document) => (
+            <div className="document-item" key={document.id}>
               <FileType name={document.original_filename} />
 
               <div className="document-item-info">
@@ -835,10 +1176,8 @@ const handleUpload = async (event) => {
                   )?.label || 'Other Documents'}
                 </p>
 
-                <small>
-                  {document.original_filename}
-                  {document.visibility && (document.visibility === 'shared' ? ' (Shared with family)' : ' (Private)')}
-                </small>
+                <small>{document.original_filename}</small>
+                <small>Shared with you</small>
               </div>
 
               <div className="document-item-actions">
@@ -857,318 +1196,230 @@ const handleUpload = async (event) => {
                 >
                   <Download size={18} />
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleShare(document)}
-                  title="Share document"
-                >
-                  <Share2 size={18} />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleDelete(document.id)}
-                  title="Delete document"
-                >
-                  <Trash2 size={18} />
-                </button>
               </div>
             </div>
           ))}
         </div>
-        </>
       )}
     </section>
   );
 
-  const renderOverview = () => (
-    <>
-      <section className="welcome-section">
+  const renderFamilyManagement = () => (
+    <section className="my-documents-section">
+      <div className="document-section-heading">
         <div>
-          <h1>{user.first_name || user.username}’s family vault</h1>
-          <p>Documents on file: {documents.length}. Shared with you: {sharedDocuments.length}. Families: {families.length}.</p>
-          <button type="button" className="btn btn-light" onClick={() => handleNavigation('upload')}>
-            <Upload size={18} /> File a new document
-          </button>
+          <h2>Family Management</h2>
+          <p>Create your family and invite members to join.</p>
         </div>
-        <ShieldCheck size={110} strokeWidth={1} />
-      </section>
 
-      {(pendingInvitations.length > 0 || unreadCount > 0) && (
-        <button type="button" className="attention" onClick={() => !notificationOpen && handleNotificationToggle()}>
-          <span>Invitations waiting: {pendingInvitations.length}. Unread notifications: {unreadCount}.</span>
-          <b>Review</b>
-        </button>
-      )}
-
-      <h2 className="vault-title">Your folders</h2>
-      <ul className="shelf">
-        {categories.map((cat) => {
-          const Icon = folderIcons[cat.value];
-          const count = documents.filter((item) => item.category === cat.value).length;
-          return (
-            <li key={cat.value}>
-              <button type="button" className={count ? 'folder filled' : 'folder'} onClick={() => openCategory(cat.value)}>
-                <Icon size={24} />
-                <strong>{cat.label}</strong>
-                <small>{count ? `Files: ${count}` : 'Empty'}</small>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-
-      <h2 className="vault-title">Your documents</h2>
-      {documents.length === 0 && <p>Nothing filed yet. Start with an identity card or a warranty bill.</p>}
-      <ul className="sheets">
-        {documents.slice(0, 4).map((item) => (
-          <li key={item.id}>
-            <button type="button" onClick={() => handleView(item)}>
-              <FileType name={item.original_filename} />
-              <strong>{item.title}</strong>
-              <small>{categoryLabel(item.category)}</small>
-            </button>
-          </li>
-        ))}
-      </ul>
-
-      <section className="family-band">
-        <div>
-          <h2>Your family circle</h2>
-          <p><Lock size={16} /> Private documents stay with you. Only the members you select can open a shared one.</p>
-        </div>
-        <div className="family-tags">
-          {families.map((family) => (
-            <button type="button" key={family.id} onClick={() => handleNavigation('family')}>
-              <Users size={16} /> {family.name} ({family.role})
-            </button>
-          ))}
-          <button type="button" onClick={() => handleNavigation('family')}>Manage family</button>
-        </div>
-      </section>
-    </>
-  );
-
-
-const renderSharedDocuments = () => (
-  <section className="my-documents-section">
-    <div className="document-section-heading">
-      <div>
-        <h2>Shared with Me</h2>
-        <p>
-          Documents your family members have shared with you.
-        </p>
+        <Users size={28} />
       </div>
 
-      <Users size={28} />
-    </div>
-
-    {sharedDocuments.length === 0 ? (
-      <div className="dashboard-empty">
-        <FolderOpen size={42} />
-
-        <h2>No shared documents yet</h2>
-
-        <p>
-          Documents shared with you by your family members
-          will appear here.
-        </p>
-      </div>
-    ) : (
-      <div className="documents-list">
-        {sharedDocuments.map((document) => (
-          <div className="document-item" key={document.id}>
-            <FileType name={document.original_filename} />
-
-            <div className="document-item-info">
-              <h3>{document.title}</h3>
-
-              <p>
-                {categories.find(
-                  (item) => item.value === document.category
-                )?.label || 'Other Documents'}
-              </p>
-
-              <small>{document.original_filename}</small>
-
-              <small>Shared with you</small>
-            </div>
-
-            <div className="document-item-actions">
-              <button
-                type="button"
-                onClick={() => handleView(document)}
-                title="View document"
-              >
-                <Eye size={18} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleDownload(document)}
-                title="Download document"
-              >
-                <Download size={18} />
-              </button>
-            </div>
-          </div>
-        ))}
-      </div>
-    )}
-  </section>
-);
-
-
-const renderFamilyManagement = () => (
-  <section className="my-documents-section">
-    <div className="document-section-heading">
-      <div>
-        <h2>Family Management</h2>
-        <p>Create your family and invite members to join.</p>
-      </div>
-
-      <Users size={28} />
-    </div>
-
-    {/* Create Family */}
-    <div className="document-upload-section">
-      <h3>Create a Family</h3>
-      <p>Create a family to share selected documents securely.</p>
-
-      <form
-        onSubmit={handleCreateFamily}
-        className="document-upload-form"
-      >
-        <div className="document-form-group">
-          <label>Family Name</label>
-
-          <input
-            type="text"
-            placeholder="Example: Nelluri Family"
-            value={familyName}
-            onChange={(e) => setFamilyName(e.target.value)}
-            required
-          />
-        </div>
-
-        <button
-          type="submit"
-          className="document-upload-btn"
-          disabled={familyActionLoading}
-        >
-          {familyActionLoading ? 'Please wait...' : 'Create Family'}
-        </button>
-      </form>
-    </div>
-
-    {/* Invite Family Member */}
-    <div className="document-upload-section">
-      <h3>Invite a Family Member</h3>
-      <p>Send an invitation to someone with an EasyDocs account.</p>
-
-      <form
-        onSubmit={handleInviteMember}
-        className="document-upload-form"
-      >
-        <div className="document-form-group">
-          <label>Select Family</label>
-
-          <select
-            value={managementFamilyId}
-            onChange={handleManagementFamilyChange}
-            required
-          >
-            <option value="">Choose a family</option>
-
-            {families.map((family) => (
-              <option key={family.id} value={family.id}>
-                {family.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="document-form-group">
-          <label>Member Email Address</label>
-
-          <input
-            type="email"
-            placeholder="Enter registered email address"
-            value={inviteEmail}
-            onChange={(e) => setInviteEmail(e.target.value)}
-            required
-          />
-        </div>
-
-        <button
-          type="submit"
-          className="document-upload-btn"
-          disabled={familyActionLoading || !families.length}
-        >
-          {familyActionLoading ? 'Please wait...' : 'Send Invitation'}
-        </button>
-      </form>
-    </div>
-
-    {/* Existing Families */}
-    <div className="document-upload-section">
-      <h3>Your Families</h3>
-
-      {loadingFamilies ? (
-        <p>Loading families...</p>
-      ) : families.length === 0 ? (
-        <p>You haven't created or joined any families yet.</p>
-      ) : (
-        <div className="documents-list">
-          {families.map((family) => (
-            <div className="document-item" key={family.id}>
-              <div className="document-item-icon">
-                <Users size={25} />
-              </div>
-
-              <div className="document-item-info">
-                <h3>{family.name}</h3>
-                <small>Role: {family.role}</small>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-
-    {/* Family Members */}
-    {managementFamilyId && (
+      {/* Create Family */}
       <div className="document-upload-section">
-        <h3>Family Members</h3>
+        <h3>Create a Family</h3>
+        <p>Create a family to share selected documents securely.</p>
 
-        {managementMembers.length === 0 ? (
-          <p>No family members found.</p>
+        <form
+          onSubmit={handleCreateFamily}
+          className="document-upload-form"
+        >
+          <div className="document-form-group">
+            <label>Family Name</label>
+
+            <input
+              type="text"
+              placeholder="Example: Nelluri Family"
+              value={familyName}
+              onChange={(e) => setFamilyName(e.target.value)}
+              required
+            />
+          </div>
+
+          <button
+            type="submit"
+            className="document-upload-btn"
+            disabled={familyActionLoading}
+          >
+            {familyActionLoading ? 'Please wait...' : 'Create Family'}
+          </button>
+        </form>
+      </div>
+
+      {/* Invite Family Member */}
+      <div className="document-upload-section">
+        <h3>Invite a Family Member</h3>
+        <p>Send an invitation to someone with an EasyDocs account.</p>
+
+        <form
+          onSubmit={handleInviteMember}
+          className="document-upload-form"
+        >
+          <div className="document-form-group">
+            <label>Select Family</label>
+
+            <select
+              value={managementFamilyId}
+              onChange={handleManagementFamilyChange}
+              required
+            >
+              <option value="">Choose a family</option>
+
+              {families.map((family) => (
+                <option key={family.id} value={family.id}>
+                  {family.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="document-form-group">
+            <label>Member Email Address</label>
+
+            <input
+              type="email"
+              placeholder="Enter registered email address"
+              value={inviteEmail}
+              onChange={(e) => setInviteEmail(e.target.value)}
+              required
+            />
+          </div>
+
+          <button
+            type="submit"
+            className="document-upload-btn"
+            disabled={familyActionLoading || !families.length}
+          >
+            {familyActionLoading ? 'Please wait...' : 'Send Invitation'}
+          </button>
+        </form>
+      </div>
+
+      {/* Existing Families */}
+      <div className="document-upload-section">
+        <h3>Your Families</h3>
+
+        {loadingFamilies ? (
+          <p>Loading families...</p>
+        ) : families.length === 0 ? (
+          <p>You haven't created or joined any families yet.</p>
         ) : (
           <div className="documents-list">
-            {managementMembers.map((member) => (
-              <div className="document-item" key={member.id}>
+            {families.map((family) => (
+              <div className="document-item" key={family.id}>
                 <div className="document-item-icon">
                   <Users size={25} />
                 </div>
 
                 <div className="document-item-info">
-                  <h3>
-                    {member.first_name || member.username}
-                  </h3>
-
-                  <small>{member.email}</small>
-                  <small>Role: {member.role}</small>
+                  <h3>{family.name}</h3>
+                  <small>Role: {family.role}</small>
                 </div>
               </div>
             ))}
           </div>
         )}
       </div>
-    )}
-  </section>
-);
 
+      {/* Family Members */}
+      {managementFamilyId && (
+        <div className="document-upload-section">
+          <h3>Family Members</h3>
+
+          {managementMembers.length === 0 ? (
+            <p>No family members found.</p>
+          ) : (
+            <div className="documents-list">
+              {managementMembers.map((member) => (
+                <div className="document-item" key={member.id}>
+                  <div className="document-item-icon">
+                    <Users size={25} />
+                  </div>
+
+                  <div className="document-item-info">
+                    <h3>
+                      {member.first_name || member.username}
+                    </h3>
+
+                    <small>{member.email}</small>
+                    <small>Role: {member.role}</small>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+
+  const renderExpiryReminders = () => {
+    const expiryNotifications = notifications.filter(
+      (notification) =>
+        notification.notification_type === 'DOCUMENT_EXPIRY'
+    );
+
+    return (
+      <section className="my-documents-section">
+        <div className="document-section-heading">
+          <div>
+            <h2>Expiry Reminders</h2>
+
+            <p>
+              Stay informed about documents that are approaching
+              their expiry dates.
+            </p>
+          </div>
+
+          <Clock size={28} />
+        </div>
+
+        {expiryNotifications.length === 0 ? (
+          <div className="dashboard-empty">
+            <Bell size={42} />
+
+            <h2>No expiry reminders</h2>
+
+            <p>
+              Reminders for your documents will appear here
+              when their expiry dates approach.
+            </p>
+          </div>
+        ) : (
+          <div className="documents-list">
+            {expiryNotifications.map((notification) => (
+              <div
+                className="document-item"
+                key={notification.id}
+                onClick={() =>
+                  !notification.is_read &&
+                  handleMarkNotificationRead(notification.id)
+                }
+              >
+                <div className="document-item-icon">
+                  <Clock size={25} />
+                </div>
+
+                <div className="document-item-info">
+                  <h3>{notification.message}</h3>
+
+                  <small>
+                    {new Date(
+                      notification.created_at
+                    ).toLocaleString('en-IN')}
+                  </small>
+
+                  <small>
+                    {notification.is_read ? 'Read' : 'Unread'}
+                  </small>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    );
+  };
 
   const renderPlaceholder = (section) => {
     const placeholderContent = {
@@ -1203,7 +1454,16 @@ const renderFamilyManagement = () => (
       return (
         <section className="my-documents-section">
           <h2>Your account</h2>
-          <dl>{details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+
+          <dl>
+            {details.map(([label, value]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+
           <p>Editing your profile and language is not available yet.</p>
         </section>
       );
@@ -1241,7 +1501,6 @@ const renderFamilyManagement = () => (
 
   return (
     <div className="dashboard-layout">
-
       {sidebarOpen && (
         <button
           type="button"
@@ -1300,6 +1559,7 @@ const renderFamilyManagement = () => (
               <strong>
                 {user.first_name || user.username}
               </strong>
+
               <small>{user.email}</small>
             </div>
           </div>
@@ -1316,7 +1576,6 @@ const renderFamilyManagement = () => (
       </aside>
 
       <main className={`dashboard-main ${theme === 'dark' ? 'dark' : ''}`}>
-
         <header className="dashboard-topbar">
           <button
             type="button"
@@ -1329,147 +1588,162 @@ const renderFamilyManagement = () => (
 
           <div>
             <p>EasyDocs Workspace</p>
+
             <h1>
               {activeNavigation?.label || 'Dashboard'}
             </h1>
           </div>
 
-          
-<div className="dashboard-topbar-actions">
+          <div className="dashboard-topbar-actions">
+            <button
+              type="button"
+              className="dashboard-notification-button"
+              onClick={toggleTheme}
+              aria-label={
+                theme === 'dark'
+                  ? 'Switch to light theme'
+                  : 'Switch to dark theme'
+              }
+              title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
+            >
+              {theme === 'dark' ? (
+                <Sun size={20} />
+              ) : (
+                <Moon size={20} />
+              )}
+            </button>
 
-  <button
-    type="button"
-    className="dashboard-notification-button"
-    onClick={toggleTheme}
-    aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-    title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
-  >
-    {theme === 'dark' ? <Sun size={20} /> : <Moon size={20} />}
-  </button>
-
-  {/* Notification Bell */}
-  <div className="dashboard-notification-wrapper">
-    <button
-      type="button"
-      className="dashboard-notification-button"
-      onClick={handleNotificationToggle}
-      aria-label="Notifications"
-      aria-expanded={notificationOpen}
-    >
-      <Bell size={21} />
-
-      {unreadCount > 0 && (
-        <span className="dashboard-notification-count">
-          {unreadCount > 99 ? '99+' : unreadCount}
-        </span>
-      )}
-    </button>
-
-    {/* Notification Dropdown */}
-    {notificationOpen && (
-      <div className="dashboard-notification-dropdown">
-
-        <div className="dashboard-notification-header">
-          <h3>Notifications</h3>
-          <span>{unreadCount} unread</span>
-        </div>
-
-        {notificationLoading ? (
-          <div className="dashboard-notification-empty">
-            <Loader2 size={22} className="spin-icon" />
-            <p>Loading notifications...</p>
-          </div>
-        ) : notifications.length === 0 && pendingInvitations.length === 0 ? (
-          <div className="dashboard-notification-empty">
-            <Bell size={28} />
-            <p>No notifications yet</p>
-          </div>
-        ) : (
-          <div className="dashboard-notification-list">
-
-            {/* Pending Family Invitations */}
-            {pendingInvitations.map((invitation) => (
-              <div
-                className="dashboard-notification-item"
-                key={`invitation-${invitation.id}`}
+            {/* Notification Bell */}
+            <div className="dashboard-notification-wrapper">
+              <button
+                type="button"
+                className="dashboard-notification-button"
+                onClick={handleNotificationToggle}
+                aria-label="Notifications"
+                aria-expanded={notificationOpen}
               >
-                <div className="dashboard-notification-item-content">
-                  <strong>Family Invitation</strong>
-                  <p>
-                    {invitation.invited_by} invited you to join{' '}
-                    {invitation.family_name}.
-                  </p>
-                </div>
+                <Bell size={21} />
 
-                <div className="dashboard-invitation-actions">
-                  <button
-                    type="button"
-                    onClick={() => handleAcceptInvitation(invitation.id)}
-                    disabled={invitationActionLoading === invitation.id}
-                  >
-                    {invitationActionLoading === invitation.id
-                      ? 'Please wait...'
-                      : 'Accept'}
-                  </button>
+                {unreadCount > 0 && (
+                  <span className="dashboard-notification-count">
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                  </span>
+                )}
+              </button>
 
-                  <button
-                    type="button"
-                    onClick={() => handleDeclineInvitation(invitation.id)}
-                    disabled={invitationActionLoading === invitation.id}
-                  >
-                    Decline
-                  </button>
-                </div>
-              </div>
-            ))}
-
-            {/* Other Notifications */}
-            {notifications
-              .filter(
-                (notification) =>
-                  notification.notification_type !== 'FAMILY_INVITATION'
-              )
-              .map((notification) => (
-                <div
-                  className={`dashboard-notification-item ${
-                    !notification.is_read ? 'unread' : ''
-                  }`}
-                  key={notification.id}
-                  onClick={() =>
-                    !notification.is_read &&
-                    handleMarkNotificationRead(notification.id)
-                  }
-                >
-                  <div className="dashboard-notification-item-content">
-                    <p>{notification.message}</p>
-                    <small>
-                      {new Date(notification.created_at).toLocaleString()}
-                    </small>
+              {/* Notification Dropdown */}
+              {notificationOpen && (
+                <div className="dashboard-notification-dropdown">
+                  <div className="dashboard-notification-header">
+                    <h3>Notifications</h3>
+                    <span>{unreadCount} unread</span>
                   </div>
 
-                  {!notification.is_read && (
-                    <span className="dashboard-unread-dot"></span>
+                  {notificationLoading ? (
+                    <div className="dashboard-notification-empty">
+                      <Loader2 size={22} className="spin-icon" />
+                      <p>Loading notifications...</p>
+                    </div>
+                  ) : notifications.length === 0 &&
+                    pendingInvitations.length === 0 ? (
+                    <div className="dashboard-notification-empty">
+                      <Bell size={28} />
+                      <p>No notifications yet</p>
+                    </div>
+                  ) : (
+                    <div className="dashboard-notification-list">
+                      {/* Pending Family Invitations */}
+                      {pendingInvitations.map((invitation) => (
+                        <div
+                          className="dashboard-notification-item"
+                          key={`invitation-${invitation.id}`}
+                        >
+                          <div className="dashboard-notification-item-content">
+                            <strong>Family Invitation</strong>
+
+                            <p>
+                              {invitation.invited_by} invited you to join{' '}
+                              {invitation.family_name}.
+                            </p>
+                          </div>
+
+                          <div className="dashboard-invitation-actions">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleAcceptInvitation(invitation.id)
+                              }
+                              disabled={
+                                invitationActionLoading === invitation.id
+                              }
+                            >
+                              {invitationActionLoading === invitation.id
+                                ? 'Please wait...'
+                                : 'Accept'}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleDeclineInvitation(invitation.id)
+                              }
+                              disabled={
+                                invitationActionLoading === invitation.id
+                              }
+                            >
+                              Decline
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+
+                      {/* Other Notifications */}
+                      {notifications
+                        .filter(
+                          (notification) =>
+                            notification.notification_type !== 'FAMILY_INVITATION'
+                        )
+                        .map((notification) => (
+                          <div
+                            className={`dashboard-notification-item ${
+                              !notification.is_read ? 'unread' : ''
+                            }`}
+                            key={notification.id}
+                            onClick={() =>
+                              !notification.is_read &&
+                              handleMarkNotificationRead(notification.id)
+                            }
+                          >
+                            <div className="dashboard-notification-item-content">
+                              <p>{notification.message}</p>
+
+                              <small>
+                                {new Date(
+                                  notification.created_at
+                                ).toLocaleString()}
+                              </small>
+                            </div>
+
+                            {!notification.is_read && (
+                              <span className="dashboard-unread-dot"></span>
+                            )}
+                          </div>
+                        ))}
+                    </div>
                   )}
                 </div>
-              ))}
+              )}
+            </div>
+
+            {/* Secure Vault */}
+            <div className="dashboard-topbar-user">
+              <ShieldCheck size={22} />
+              <span>Secure Vault</span>
+            </div>
           </div>
-        )}
-      </div>
-    )}
-  </div>
-
-  {/* Secure Vault */}
-  <div className="dashboard-topbar-user">
-    <ShieldCheck size={22} />
-    <span>Secure Vault</span>
-  </div>
-
-</div>
-
         </header>
 
         <div className="dashboard-content">
-
           {error && (
             <div className="document-error">
               {error}
@@ -1492,17 +1766,132 @@ const renderFamilyManagement = () => (
 
           {activeSection === 'family' && renderFamilyManagement()}
 
-          {['reminders', 'settings'].includes(
-            activeSection
-          ) && renderPlaceholder(activeSection)}
+          {activeSection === 'reminders' && renderExpiryReminders()}
 
+          {activeSection === 'settings' && renderPlaceholder('settings')}
         </div>
       </main>
 
+      
+{/* Replace Document Modal */}
+{replacingDocument && (
+  <div className="replace-modal-overlay">
+    <div className="replace-modal">
+
+      <div className="replace-modal-header">
+        <div>
+          <h2>Replace Document</h2>
+          <p>Update your existing document securely.</p>
+        </div>
+
+        <button
+          type="button"
+          className="replace-close-btn"
+          onClick={() => {
+            setReplacingDocument(null);
+            setReplacementFile(null);
+            setReplacementExpiryDate('');
+          }}
+          aria-label="Close replacement form"
+        >
+          <X size={20} />
+        </button>
+      </div>
+
+      <div className="replace-current-file">
+        <div className="replace-current-file-icon">
+          <FileText size={23} />
+        </div>
+        <div>
+          <small>Current document</small>
+          <strong>{replacingDocument.title}</strong>
+        </div>
+      </div>
+
+      <form onSubmit={handleReplaceDocument}>
+
+        <label className="replace-upload-label">
+          Upload new document
+        </label>
+
+        <label className="replace-file-drop">
+          <CloudUpload size={36} />
+
+          <strong>
+            {replacementFile
+              ? replacementFile.name
+              : 'Choose a new file'}
+          </strong>
+
+          <small>PDF, JPG or PNG · Maximum 4 MB</small>
+
+          <span className="replace-browse-text">
+            Browse files
+          </span>
+
+          <input
+            type="file"
+            accept=".pdf,.jpg,.jpeg,.png"
+            onChange={(e) =>
+              setReplacementFile(e.target.files[0] || null)
+            }
+            required
+          />
+        </label>
+
+        <div className="replace-date-group">
+          <label className="replace-date-label">
+            New expiry date (optional)
+          </label>
+
+          <input
+            type="date"
+            value={replacementExpiryDate}
+            onChange={(e) =>
+              setReplacementExpiryDate(e.target.value)
+            }
+          />
+        </div>
+
+        <div className="replace-info-note">
+          Your existing document title, category and sharing
+          permissions will remain unchanged. The previous file
+          will be permanently deleted.
+        </div>
+
+        <div className="replace-modal-actions">
+          <button
+            type="button"
+            className="replace-cancel-btn"
+            onClick={() => {
+              setReplacingDocument(null);
+              setReplacementFile(null);
+              setReplacementExpiryDate('');
+            }}
+            disabled={replacing}
+          >
+            Cancel
+          </button>
+
+          <button
+            type="submit"
+            className="replace-submit-btn"
+            disabled={replacing || !replacementFile}
+          >
+            {replacing ? 'Replacing...' : 'Replace Document'}
+          </button>
+        </div>
+
+      </form>
+    </div>
+  </div>
+)}
+
+
+      {/* Document Preview Modal */}
       {previewUrl && (
         <div className="document-preview-overlay">
           <div className="document-preview-modal">
-
             <div className="document-preview-header">
               <h2>{previewTitle}</h2>
 
@@ -1534,11 +1923,9 @@ const renderFamilyManagement = () => (
                 </p>
               )}
             </div>
-
           </div>
         </div>
       )}
-
     </div>
   );
 }

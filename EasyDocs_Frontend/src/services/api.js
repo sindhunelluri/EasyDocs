@@ -149,6 +149,24 @@ export async function uploadDocument(formData) {
   return response.json();
 }
 
+
+// Replace Document
+export async function replaceDocument(documentId, formData) {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/documents/${documentId}/replace/`,
+    {
+      method: 'PUT',
+      body: formData,
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
 // Get All My Documents
 export async function getDocuments() {
   const response = await authenticatedFetch(

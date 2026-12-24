@@ -204,9 +204,10 @@ def make_notification(
     sender_id=None,
     family_id=None,
     document_id=None,
-    invitation_id=None
+    invitation_id=None,
+    reminder_days=None
 ):
-    notifications.insert_one({
+    notification = {
         "recipient_id": recipient_id,
         "notification_type": kind,
         "message": message,
@@ -216,7 +217,12 @@ def make_notification(
         "invitation_id": invitation_id,
         "is_read": False,
         "created_at": now()
-    })
+    }
+
+    if reminder_days is not None:
+        notification["reminder_days"] = reminder_days
+
+    notifications.insert_one(notification)
 
 
 def notification_json(item):
@@ -256,7 +262,8 @@ def notification_json(item):
             else None
         ),
         "is_read": item["is_read"],
-        "created_at": item["created_at"].isoformat()
+        "created_at": item["created_at"].isoformat(),
+        "reminder_days": item.get("reminder_days")
     }
 
 
@@ -998,7 +1005,8 @@ async def upload_document(
             content_type=content_type
         )
 
-    except Exception:
+    except Exception as e:
+        print("REPLACEMENT BLOB UPLOAD ERROR:", repr(e))
         raise HTTPException(
             502,
             detail="Document upload failed. Please try again."
@@ -1058,6 +1066,176 @@ async def upload_document(
         "_id": did
     })
 
+
+# --------------------------------------------------
+# REPLACE DOCUMENT
+# --------------------------------------------------
+
+@app.put("/api/documents/{document_id}/replace/")
+async def replace_document(
+    document_id: str,
+    expiry_date: Optional[str] = Form(None),
+    file: UploadFile = File(...),
+    user=Depends(get_current_user)
+):
+
+    did = oid(document_id)
+
+    # Only the document owner can replace the file.
+    doc = documents.find_one({
+        "_id": did,
+        "owner_id": user["_id"]
+    })
+
+    if not doc:
+        raise HTTPException(
+            404,
+            detail="Document not found."
+        )
+
+    old_blob_pathname = doc.get("blob_pathname")
+
+    if not old_blob_pathname:
+        raise HTTPException(
+            404,
+            detail="Document is not available in cloud storage."
+        )
+
+    # Validate file extension.
+    ext = Path(file.filename or "").suffix.lower()
+
+    if ext not in {".pdf", ".jpg", ".jpeg", ".png"}:
+        raise HTTPException(
+            400,
+            detail="Only PDF, JPG, JPEG and PNG files are allowed."
+        )
+
+    content = await file.read()
+
+    if not content:
+        raise HTTPException(
+            400,
+            detail="Please select a file to upload."
+        )
+
+    if len(content) > 4 * 1024 * 1024:
+        raise HTTPException(
+            400,
+            detail="File size cannot exceed 4 MB."
+        )
+
+    # Validate the new expiry date.
+    exp = None
+
+    if expiry_date:
+        try:
+            exp = datetime.fromisoformat(
+                expiry_date.replace("Z", "+00:00")
+            )
+
+        except ValueError:
+            raise HTTPException(
+                400,
+                detail="Invalid expiry date."
+            )
+
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+
+    # Create a new unique Blob pathname.
+    safe_name = f"{str(ObjectId())}{ext}"
+
+    new_blob_pathname = (
+        f"documents/{user['_id']}/{safe_name}"
+    )
+
+    content_type = (
+        mimetypes.guess_type(file.filename or safe_name)[0]
+        or "application/octet-stream"
+    )
+
+    # Upload the new file first.
+    try:
+        uploaded = await blob.put_blob(
+            new_blob_pathname,
+            content,
+            access="private",
+            content_type=content_type
+        )
+
+    except Exception as e:
+        print("REPLACEMENT BLOB UPLOAD ERROR:", repr(e))
+        raise HTTPException(
+            502,
+            detail="Replacement upload failed. Please try again."
+        )
+
+    # Update the existing document record.
+    try:
+        result = documents.update_one(
+            {
+                "_id": did,
+                "owner_id": user["_id"]
+            },
+            {
+                "$set": {
+                    "blob_pathname": uploaded.pathname,
+                    "original_filename": file.filename or safe_name,
+                    "file_size": len(content),
+                    "uploaded_at": now(),
+                    "expiry_date": exp
+                }
+            }
+        )
+
+    except Exception:
+        # Delete the new file if MongoDB update fails.
+        try:
+            await blob.delete_blob(uploaded.pathname)
+        except Exception:
+            pass
+
+        raise HTTPException(
+            500,
+            detail="Document replacement could not be completed."
+        )
+
+    if not result.matched_count:
+        try:
+            await blob.delete_blob(uploaded.pathname)
+        except Exception:
+            pass
+
+        raise HTTPException(
+            404,
+            detail="Document not found."
+        )
+
+    # Delete the previous file permanently.
+    try:
+        await blob.delete_blob(old_blob_pathname)
+    except Exception:
+        # The new document is already saved.
+        # A failed old-file deletion may leave an unused Blob.
+        pass
+
+    # Remove previous expiry reminders for this document.
+    notifications.delete_many({
+        "recipient_id": user["_id"],
+        "document_id": did,
+        "notification_type": "DOCUMENT_EXPIRY"
+    })
+
+    # Return the updated document.
+    updated_doc = documents.find_one({
+        "_id": did
+    })
+
+    return {
+        "success": True,
+        "message": "Document replaced successfully!",
+        "document": document_json(updated_doc)
+    }
 
 # --------------------------------------------------
 # DOCUMENT LISTING
@@ -1255,50 +1433,70 @@ async def delete_document(
 @app.get("/api/notifications/")
 def get_notifications(user=Depends(get_current_user)):
 
-    # Create expiry reminders for 14, 7 and 2 days.
     today = now().date()
 
+    # Check all documents uploaded by the current user.
     for doc in documents.find({
         "owner_id": user["_id"],
         "expiry_date": {"$ne": None}
     }):
 
-        days = (
-            doc["expiry_date"].date() - today
-        ).days
+        expiry_value = doc.get("expiry_date")
 
-        if days in (14, 7, 2):
+        if not expiry_value:
+            continue
 
-            exists = notifications.find_one({
-                "recipient_id": user["_id"],
-                "document_id": doc["_id"],
-                "notification_type": "DOCUMENT_EXPIRY",
-                "reminder_days": days
-            })
+        expiry_date = expiry_value.date()
+        days = (expiry_date - today).days
 
-            if not exists:
+        reminder_days = None
+        message = ""
 
-                make_notification(
-                    user["_id"],
-                    "DOCUMENT_EXPIRY",
-                    f'"{doc["title"]}" expires in {days} days.',
-                    document_id=doc["_id"]
-                )
+        # Daily reminders from 30 days before expiry through expiry day.
+        if 0 <= days <= 30:
 
-                notifications.update_one(
-                    {
-                        "recipient_id": user["_id"],
-                        "document_id": doc["_id"],
-                        "notification_type": "DOCUMENT_EXPIRY",
-                        "reminder_days": {"$exists": False}
-                    },
-                    {
-                        "$set": {
-                            "reminder_days": days
-                        }
-                    }
-                )
+            reminder_days = days
 
+            if days == 0:
+                message = f'"{doc["title"]}" expires today.'
+
+            elif days == 1:
+                message = f'"{doc["title"]}" expires tomorrow.'
+
+            else:
+                message = f'"{doc["title"]}" expires in {days} days.'
+
+        # One notification after the document expires.
+        elif days < 0:
+
+            reminder_days = -1
+            message = f'"{doc["title"]}" has expired.'
+
+        # Ignore documents with more than 30 days remaining.
+        else:
+            continue
+
+        # Check whether this document's reminder for this day
+        # has already been created.
+        exists = notifications.find_one({
+            "recipient_id": user["_id"],
+            "document_id": doc["_id"],
+            "notification_type": "DOCUMENT_EXPIRY",
+            "reminder_days": reminder_days
+        })
+
+        # Create the reminder only once.
+        if not exists:
+
+            make_notification(
+                user["_id"],
+                "DOCUMENT_EXPIRY",
+                message,
+                document_id=doc["_id"],
+                reminder_days=reminder_days
+            )
+
+    # Fetch all notifications for the current user.
     items = list(
         notifications.find({
             "recipient_id": user["_id"]

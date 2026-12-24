@@ -1,7 +1,17 @@
+
 **/node_modules/
 **/dist/
 **/venv/
 **/.venv/
 **/__pycache__/
+
+# Environment files and secrets
 **/.env
+**/.env.*
+!**/.env.example
+
+# Vercel
+.vercel/
+
+# Backend uploads
 EasyDocs_Backend/media/
