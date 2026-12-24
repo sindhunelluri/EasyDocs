@@ -21,6 +21,9 @@ import {
   getPendingFamilyInvitations,
   acceptFamilyInvitation,
   declineFamilyInvitation,
+  getRecycleBin,
+  restoreDocument,
+  permanentlyDeleteDocument,
 } from '../services/api';
 
 import {
@@ -75,6 +78,7 @@ const navigationItems = [
   { id: 'shared', label: 'Shared with Me', icon: Users },
   { id: 'family', label: 'Family Management', icon: Users },
   { id: 'reminders', label: 'Expiry Reminders', icon: Clock },
+  { id: 'recycle', label: 'Recycle Bin', icon: Trash2 },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -108,6 +112,8 @@ export default function Dashboard() {
 
   const [user, setUser] = useState(null);
   const [documents, setDocuments] = useState([]);
+  const [recycleDocuments, setRecycleDocuments] = useState([]);
+  const [recycleLoading, setRecycleLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
@@ -186,6 +192,20 @@ export default function Dashboard() {
     setDocuments(
       Array.isArray(data) ? data : data?.documents || []
     );
+  }
+
+  async function loadRecycleBin() {
+    try {
+      setRecycleLoading(true);
+      const data = await getRecycleBin();
+      setRecycleDocuments(
+        Array.isArray(data) ? data : data?.documents || []
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setRecycleLoading(false);
+    }
   }
 
   async function loadFamilies() {
@@ -447,6 +467,12 @@ export default function Dashboard() {
     }
   }, [activeSection]);
 
+  useEffect(() => {
+  if (activeSection === 'recycle') {
+    loadRecycleBin();
+  }
+}, [activeSection]);
+
   const handleLogout = () => {
     sessionStorage.clear();
     navigate('/login');
@@ -669,7 +695,7 @@ export default function Dashboard() {
 
   const handleDelete = async (documentId) => {
     const confirmed = window.confirm(
-      'Are you sure you want to permanently delete this document?'
+      'Move this document to the Recycle Bin?'
     );
 
     if (!confirmed) return;
@@ -681,11 +707,126 @@ export default function Dashboard() {
       await deleteDocument(documentId);
       await loadDocuments();
 
-      setSuccess('Document deleted successfully!');
+      setSuccess('Document moved to Recycle Bin successfully!');
     } catch (err) {
       setError(err.message);
     }
   };
+
+  async function handleRestoreDocument(documentId) {
+  try {
+    setError('');
+    setSuccess('');
+
+    await restoreDocument(documentId);
+
+    await Promise.all([
+      loadDocuments(),
+      loadRecycleBin()
+    ]);
+
+    setSuccess('Document restored successfully!');
+  } catch (err) {
+    setError(err.message);
+  }
+}
+
+async function handlePermanentDelete(documentId) {
+  const confirmed = window.confirm(
+    'This will permanently delete the document and cannot be undone. Continue?'
+  );
+
+  if (!confirmed) {
+    return;
+  }
+
+  try {
+    setError('');
+    setSuccess('');
+
+    await permanentlyDeleteDocument(documentId);
+
+    await loadRecycleBin();
+
+    setSuccess('Document permanently deleted!');
+  } catch (err) {
+    setError(err.message);
+  }
+}
+
+const renderRecycleBin = () => (
+  <section className="my-documents-section">
+    <div className="document-section-heading">
+      <div>
+        <h2>Recycle Bin</h2>
+        <p>
+          Deleted documents are stored here. You can restore them
+          or permanently delete them.
+        </p>
+      </div>
+
+      <Trash2 size={28} />
+    </div>
+
+    {recycleLoading ? (
+      <div className="dashboard-empty">
+        <Loader2 size={30} className="spin-icon" />
+        <p>Loading deleted documents...</p>
+      </div>
+    ) : recycleDocuments.length === 0 ? (
+      <div className="dashboard-empty">
+        <Trash2 size={42} />
+
+        <h2>Recycle Bin is empty</h2>
+
+        <p>
+          Documents you delete will appear here.
+        </p>
+      </div>
+    ) : (
+      <div className="documents-list">
+        {recycleDocuments.map((document) => (
+          <div className="document-item" key={document.id}>
+            <FileType name={document.original_filename} />
+
+            <div className="document-item-info">
+              <h3>{document.title}</h3>
+
+              <p>{categoryLabel(document.category)}</p>
+
+              <small>{document.original_filename}</small>
+
+              {document.deleted_at && (
+                <small>
+                  Deleted on:{' '}
+                  {new Date(document.deleted_at).toLocaleDateString('en-IN')}
+                </small>
+              )}
+            </div>
+
+            <div className="document-item-actions">
+              <button
+                type="button"
+                onClick={() => handleRestoreDocument(document.id)}
+                title="Restore document"
+              >
+                <FolderOpen size={18} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handlePermanentDelete(document.id)}
+                title="Delete permanently"
+              >
+                <Trash2 size={18} />
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    )}
+  </section>
+);
 
   const renderUploadForm = () => (
     <section className="document-upload-section">
@@ -1767,6 +1908,8 @@ export default function Dashboard() {
           {activeSection === 'family' && renderFamilyManagement()}
 
           {activeSection === 'reminders' && renderExpiryReminders()}
+
+          {activeSection === 'recycle' && renderRecycleBin()}
 
           {activeSection === 'settings' && renderPlaceholder('settings')}
         </div>

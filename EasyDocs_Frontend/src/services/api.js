@@ -27,7 +27,6 @@ async function refreshAccessToken() {
 
   sessionStorage.setItem('access_token', data.access);
 
-  // Save a rotated refresh token if the backend returns one
   if (data.refresh) {
     sessionStorage.setItem('refresh_token', data.refresh);
   }
@@ -55,7 +54,6 @@ async function authenticatedFetch(url, options = {}) {
 
   let response = await makeRequest(accessToken);
 
-  // If access token expired, refresh and retry once
   if (response.status === 401) {
     try {
       accessToken = await refreshAccessToken();
@@ -149,7 +147,6 @@ export async function uploadDocument(formData) {
   return response.json();
 }
 
-
 // Replace Document
 export async function replaceDocument(documentId, formData) {
   const response = await authenticatedFetch(
@@ -205,7 +202,6 @@ export async function downloadDocument(documentId, filename) {
   window.URL.revokeObjectURL(url);
 }
 
-
 // View Document
 export async function viewDocument(documentId) {
   const response = await authenticatedFetch(
@@ -220,7 +216,6 @@ export async function viewDocument(documentId) {
   return response.blob();
 }
 
-
 export async function getDocumentForSharing(documentId) {
   const response = await authenticatedFetch(
     `${API_BASE_URL}/documents/${documentId}/view/`,
@@ -234,8 +229,7 @@ export async function getDocumentForSharing(documentId) {
   return response.blob();
 }
 
-
-// Delete Document
+// Delete Document - Move to Recycle Bin
 export async function deleteDocument(documentId) {
   const response = await authenticatedFetch(
     `${API_BASE_URL}/documents/${documentId}/`,
@@ -249,6 +243,51 @@ export async function deleteDocument(documentId) {
   return response.json();
 }
 
+// ==========================================
+// RECYCLE BIN APIs
+// ==========================================
+
+// Get deleted documents from Recycle Bin
+export async function getRecycleBin() {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/documents/recycle-bin/`,
+    { method: 'GET' }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+// Restore a deleted document
+export async function restoreDocument(documentId) {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/documents/${documentId}/restore/`,
+    { method: 'POST' }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+// Permanently delete a document from Recycle Bin
+export async function permanentlyDeleteDocument(documentId) {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/documents/${documentId}/permanent/`,
+    { method: 'DELETE' }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
 
 // Get documents shared with the logged-in user
 export async function getSharedDocuments() {
@@ -335,7 +374,6 @@ export async function inviteFamilyMember(familyId, email) {
   return response.json();
 }
 
-
 // ==========================================
 // NOTIFICATION APIs
 // ==========================================
@@ -367,7 +405,6 @@ export async function markNotificationRead(notificationId) {
 
   return response.json();
 }
-
 
 // ==========================================
 // FAMILY INVITATION APIs

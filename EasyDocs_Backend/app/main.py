@@ -1,4 +1,4 @@
-
+import hmac
 import os
 import mimetypes
 from datetime import datetime, timedelta, timezone
@@ -9,7 +9,7 @@ from urllib.parse import quote
 from bson import ObjectId
 from fastapi import (
     FastAPI, Depends, HTTPException, UploadFile,
-    File, Form
+    File, Form,Header
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
@@ -842,10 +842,12 @@ def can_access_document(doc, user_id):
     }) is not None
 
 
+
 def get_document_or_404(document_id, user):
 
     doc = documents.find_one({
-        "_id": oid(document_id)
+        "_id": oid(document_id),
+        "is_deleted": {"$ne": True}
     })
 
     if not doc or not can_access_document(doc, user["_id"]):
@@ -1084,7 +1086,8 @@ async def replace_document(
     # Only the document owner can replace the file.
     doc = documents.find_one({
         "_id": did,
-        "owner_id": user["_id"]
+        "owner_id": user["_id"],
+        "is_deleted": {"$ne": True}
     })
 
     if not doc:
@@ -1245,7 +1248,8 @@ async def replace_document(
 def list_documents(user=Depends(get_current_user)):
 
     docs = documents.find({
-        "owner_id": user["_id"]
+        "owner_id": user["_id"],
+        "is_deleted": {"$ne": True}
     }).sort("uploaded_at", DESCENDING)
 
     return {
@@ -1269,7 +1273,8 @@ def shared_documents(user=Depends(get_current_user)):
 
     docs = documents.find({
         "_id": {"$in": ids},
-        "owner_id": {"$ne": user["_id"]}
+        "owner_id": {"$ne": user["_id"]},
+        "is_deleted": {"$ne": True}
     })
 
     return [
@@ -1372,21 +1377,24 @@ async def download_document(
     )
 
 
+
 # --------------------------------------------------
-# DELETE DOCUMENT
+# DELETE DOCUMENT - MOVE TO RECYCLE BIN
 # --------------------------------------------------
 
 @app.delete("/api/documents/{document_id}/")
-async def delete_document(
+def delete_document(
     document_id: str,
     user=Depends(get_current_user)
 ):
 
     did = oid(document_id)
 
+    # Find the document owned by the current user.
     doc = documents.find_one({
         "_id": did,
-        "owner_id": user["_id"]
+        "owner_id": user["_id"],
+        "is_deleted": {"$ne": True}
     })
 
     if not doc:
@@ -1395,36 +1403,165 @@ async def delete_document(
             detail="Document not found."
         )
 
-    blob_pathname = doc.get("blob_pathname")
+    # Move the document to the Recycle Bin.
+    # Keep the Blob file and sharing permissions.
+    documents.update_one(
+        {
+            "_id": did,
+            "owner_id": user["_id"]
+        },
+        {
+            "$set": {
+                "is_deleted": True,
+                "deleted_at": now()
+            }
+        }
+    )
 
-    if not blob_pathname:
+    # Remove expiry reminders for the deleted document.
+    notifications.delete_many({
+        "recipient_id": user["_id"],
+        "document_id": did,
+        "notification_type": "DOCUMENT_EXPIRY"
+    })
+
+    return {
+        "success": True,
+        "message": "Document moved to Recycle Bin successfully!"
+    }
+
+
+
+# --------------------------------------------------
+# RECYCLE BIN
+# --------------------------------------------------
+
+@app.get("/api/documents/recycle-bin/")
+def get_recycle_bin(user=Depends(get_current_user)):
+
+    docs = documents.find({
+        "owner_id": user["_id"],
+        "is_deleted": True
+    }).sort("deleted_at", DESCENDING)
+
+    return {
+        "success": True,
+        "documents": [
+            {
+                **document_json(doc),
+                "deleted_at": (
+                    doc["deleted_at"].isoformat()
+                    if doc.get("deleted_at")
+                    else None
+                )
+            }
+            for doc in docs
+        ]
+    }
+
+
+# --------------------------------------------------
+# RESTORE DOCUMENT
+# --------------------------------------------------
+
+@app.post("/api/documents/{document_id}/restore/")
+def restore_document(
+    document_id: str,
+    user=Depends(get_current_user)
+):
+
+    did = oid(document_id)
+
+    doc = documents.find_one({
+        "_id": did,
+        "owner_id": user["_id"],
+        "is_deleted": True
+    })
+
+    if not doc:
         raise HTTPException(
             404,
-            detail="Document is not available in cloud storage."
+            detail="Deleted document not found in Recycle Bin."
         )
 
-    try:
-        await blob.delete_blob(blob_pathname)
+    documents.update_one(
+        {
+            "_id": did,
+            "owner_id": user["_id"]
+        },
+        {
+            "$set": {
+                "is_deleted": False
+            },
+            "$unset": {
+                "deleted_at": ""
+            }
+        }
+    )
 
-    except Exception:
+    return {
+        "success": True,
+        "message": "Document restored successfully!"
+    }
+
+
+# --------------------------------------------------
+# PERMANENTLY DELETE DOCUMENT
+# --------------------------------------------------
+
+@app.delete("/api/documents/{document_id}/permanent/")
+async def permanently_delete_document(
+    document_id: str,
+    user=Depends(get_current_user)
+):
+
+    did = oid(document_id)
+
+    doc = documents.find_one({
+        "_id": did,
+        "owner_id": user["_id"],
+        "is_deleted": True
+    })
+
+    if not doc:
         raise HTTPException(
-            502,
-            detail="Unable to delete the document from cloud storage."
+            404,
+            detail="Deleted document not found in Recycle Bin."
         )
 
+    blob_pathname = doc.get("blob_pathname")
+
+    # Permanently delete the cloud file.
+    if blob_pathname:
+        try:
+            await blob.delete_blob(blob_pathname)
+
+        except Exception as e:
+            print("PERMANENT DELETE BLOB ERROR:", repr(e))
+            raise HTTPException(
+                502,
+                detail="Unable to permanently delete the document from cloud storage."
+            )
+
+    # Delete document metadata and related records.
     documents.delete_one({
-        "_id": did
+        "_id": did,
+        "owner_id": user["_id"],
+        "is_deleted": True
     })
 
     permissions.delete_many({
         "document_id": did
     })
 
+    notifications.delete_many({
+        "document_id": did
+    })
+
     return {
         "success": True,
-        "message": "Document deleted successfully!"
+        "message": "Document permanently deleted!"
     }
-
 
 # --------------------------------------------------
 # NOTIFICATIONS AND EXPIRY REMINDERS
@@ -1438,6 +1575,7 @@ def get_notifications(user=Depends(get_current_user)):
     # Check all documents uploaded by the current user.
     for doc in documents.find({
         "owner_id": user["_id"],
+        "is_deleted": {"$ne": True},
         "expiry_date": {"$ne": None}
     }):
 
@@ -1496,6 +1634,38 @@ def get_notifications(user=Depends(get_current_user)):
                 reminder_days=reminder_days
             )
 
+
+                # Check deleted documents for their 30-day warning.
+    for doc in documents.find({
+        "owner_id": user["_id"],
+        "is_deleted": True
+    }):
+
+        deleted_at = doc.get("deleted_at")
+
+        if not deleted_at:
+            continue
+
+        deletion_date = deleted_at.date()
+        days_in_recycle_bin = (today - deletion_date).days
+
+        # Notify the user on the 30th day.
+        if days_in_recycle_bin == 30:
+
+            exists = notifications.find_one({
+                "recipient_id": user["_id"],
+                "document_id": doc["_id"],
+                "notification_type": "RECYCLE_BIN_WARNING"
+            })
+
+            if not exists:
+                make_notification(
+                    user["_id"],
+                    "RECYCLE_BIN_WARNING",
+                    f'"{doc["title"]}" will be permanently deleted from Recycle Bin today. Restore it now if you want to keep it.',
+                    document_id=doc["_id"]
+                )
+
     # Fetch all notifications for the current user.
     items = list(
         notifications.find({
@@ -1515,6 +1685,103 @@ def get_notifications(user=Depends(get_current_user)):
         ]
     }
 
+
+# --------------------------------------------------
+# RECYCLE BIN AUTOMATIC CLEANUP
+# --------------------------------------------------
+
+@app.get("/api/cron/recycle-bin-cleanup/")
+async def recycle_bin_cleanup(
+    authorization: Optional[str] = Header(default=None)
+):
+
+    cron_secret = os.getenv("CRON_SECRET")
+
+    # Verify Vercel's Authorization Bearer token.
+    expected_authorization = (
+        f"Bearer {cron_secret}" if cron_secret else ""
+    )
+
+    if not cron_secret or not authorization or not hmac.compare_digest(
+        authorization or "",
+        expected_authorization
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized"
+        )
+
+    current_time = now()
+
+    warning_cutoff = current_time - timedelta(days=30)
+    deletion_cutoff = current_time - timedelta(days=31)
+
+    # Create a warning after 30 days in Recycle Bin.
+    warning_documents = list(documents.find({
+        "is_deleted": True,
+        "deleted_at": {"$lte": warning_cutoff}
+    }))
+
+    warning_count = 0
+
+    for doc in warning_documents:
+
+        exists = notifications.find_one({
+            "recipient_id": doc["owner_id"],
+            "document_id": doc["_id"],
+            "notification_type": "RECYCLE_BIN_WARNING"
+        })
+
+        if not exists:
+            make_notification(
+                doc["owner_id"],
+                "RECYCLE_BIN_WARNING",
+                f'"{doc["title"]}" will be permanently deleted from Recycle Bin. Restore it today if you want to keep it.',
+                document_id=doc["_id"]
+            )
+
+            warning_count += 1
+
+    # Permanently delete documents after 31 days.
+    expired_documents = list(documents.find({
+        "is_deleted": True,
+        "deleted_at": {"$lte": deletion_cutoff}
+    }))
+
+    deleted_count = 0
+
+    for doc in expired_documents:
+
+        blob_pathname = doc.get("blob_pathname")
+
+        if blob_pathname:
+            try:
+                await blob.delete_blob(blob_pathname)
+
+            except Exception as e:
+                print("RECYCLE BIN CLEANUP ERROR:", repr(e))
+                continue
+
+        documents.delete_one({
+            "_id": doc["_id"],
+            "is_deleted": True
+        })
+
+        permissions.delete_many({
+            "document_id": doc["_id"]
+        })
+
+        notifications.delete_many({
+            "document_id": doc["_id"]
+        })
+
+        deleted_count += 1
+
+    return {
+        "success": True,
+        "warning_count": warning_count,
+        "deleted_count": deleted_count
+    }
 
 @app.patch("/api/notifications/{notification_id}/read/")
 def mark_notification_read(
