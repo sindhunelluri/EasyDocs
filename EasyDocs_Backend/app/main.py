@@ -55,8 +55,10 @@ families = db.families
 memberships = db.family_members
 invitations = db.family_invitations
 documents = db.documents
+user_settings = db.user_settings
 notifications = db.notifications
 permissions = db.document_permissions
+document_requests = db.document_requests
 
 pwd_context = CryptContext(
     schemes=["bcrypt"],
@@ -325,6 +327,30 @@ class InviteBody(BaseModel):
     family: str
     invited_email: EmailStr
 
+class DocumentRequestBody(BaseModel):
+    family_id: str
+    recipient_id: str
+    document_name: str = Field(min_length=1, max_length=150)
+    message: str = Field(default="", max_length=500)
+
+class ShareDocumentBody(BaseModel):
+    family_id: str
+    member_ids: list[str]
+
+class UserSettingsBody(BaseModel):
+    reminder_interval: str = "30"
+    reminder_channel: str = "in-app"
+
+class UpdateProfileBody(BaseModel):
+    first_name: str = Field(min_length=1, max_length=100)
+    last_name: str = Field(default="", max_length=100)
+    email: EmailStr
+    mobile_number: str = Field(default="", max_length=15)
+
+class ChangePasswordBody(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=8)
+    confirm_password: str
 
 # --------------------------------------------------
 # HEALTH CHECK
@@ -480,7 +506,139 @@ def profile(user=Depends(get_current_user)):
         "user": public_user(user)
     }
 
+@app.put("/api/profile/")
+def update_profile(
+    data: UpdateProfileBody,
+    user=Depends(get_current_user)
+):
+    email = data.email.strip().lower()
 
+    existing_user = users.find_one({
+        "email": email,
+        "_id": {"$ne": user["_id"]}
+    })
+
+    if existing_user:
+        raise HTTPException(
+            status_code=400,
+            detail="Email is already registered"
+        )
+
+    users.update_one(
+        {"_id": user["_id"]},
+        {
+            "$set": {
+                "first_name": data.first_name.strip(),
+                "last_name": data.last_name.strip(),
+                "email": email,
+                "mobile_number": data.mobile_number.strip()
+            }
+        }
+    )
+
+    updated_user = users.find_one({"_id": user["_id"]})
+
+    return {
+        "success": True,
+        "message": "Profile updated successfully!",
+        "user": public_user(updated_user)
+    }
+
+@app.put("/api/change-password/")
+def change_password(
+    data: ChangePasswordBody,
+    user=Depends(get_current_user)
+):
+    if not pwd_context.verify(
+        data.current_password,
+        user["password_hash"]
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Current password is incorrect."
+        )
+
+    if data.new_password != data.confirm_password:
+        raise HTTPException(
+            status_code=400,
+            detail="New passwords do not match."
+        )
+
+    if data.current_password == data.new_password:
+        raise HTTPException(
+            status_code=400,
+            detail="New password must be different from current password."
+        )
+
+    users.update_one(
+        {"_id": user["_id"]},
+        {
+            "$set": {
+                "password_hash": pwd_context.hash(data.new_password),
+                "password_changed_at": now()
+            }
+        }
+    )
+
+    return {
+        "success": True,
+        "message": "Password changed successfully!"
+    }
+
+@app.get("/api/settings/")
+def get_user_settings(user=Depends(get_current_user)):
+    settings = user_settings.find_one({"user_id": str(user["_id"])})
+
+    if not settings:
+        return {
+            "success": True,
+            "settings": {
+                "reminder_interval": "30",
+                "reminder_channel": "in-app"
+            }
+        }
+
+    return {
+        "success": True,
+        "settings": {
+            "reminder_interval": settings.get("reminder_interval", "30"),
+            "reminder_channel": settings.get("reminder_channel", "in-app")
+        }
+    }
+
+@app.put("/api/settings/")
+def update_user_settings(
+    data: UserSettingsBody,
+    user=Depends(get_current_user)
+):
+    if data.reminder_interval not in ["7", "30", "60"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid reminder interval"
+        )
+
+    if data.reminder_channel not in ["in-app", "email", "both"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid reminder channel"
+        )
+
+    user_settings.update_one(
+        {"user_id": str(user["_id"])},
+        {
+            "$set": {
+                "reminder_interval": data.reminder_interval,
+                "reminder_channel": data.reminder_channel,
+                "updated_at": now()
+            }
+        },
+        upsert=True
+    )
+
+    return {
+        "success": True,
+        "message": "Settings saved successfully!"
+    }
 # --------------------------------------------------
 # FAMILY MANAGEMENT
 # --------------------------------------------------
@@ -575,6 +733,115 @@ def family_members(
         "members": result
     }
 
+@app.delete("/api/families/{family_id}/leave/")
+def leave_family(
+    family_id: str,
+    user=Depends(get_current_user)
+):
+    fid = oid(family_id)
+
+    membership = member_doc(fid, user["_id"])
+
+    if not membership:
+        raise HTTPException(
+            404,
+            detail="You are not a member of this family."
+        )
+
+    if membership["role"] == "OWNER":
+        raise HTTPException(
+            400,
+            detail="Family owners cannot leave. Transfer ownership first."
+        )
+
+    # Remove the user's membership.
+    memberships.delete_one({
+        "family_id": fid,
+        "user_id": user["_id"]
+    })
+
+    # Remove this user's access to documents shared in this family.
+    permissions.delete_many({
+        "family_id": fid,
+        "user_id": user["_id"]
+    })
+
+    return {
+        "success": True,
+        "message": "You have left the family successfully."
+    }
+
+@app.put("/api/families/{family_id}/transfer-ownership/")
+def transfer_family_ownership(
+    family_id: str,
+    body: dict,
+    user=Depends(get_current_user)
+):
+    fid = oid(family_id)
+
+    new_owner_id = oid(body.get("new_owner_id"))
+
+    family = families.find_one({
+        "_id": fid,
+        "owner_id": user["_id"]
+    })
+
+    if not family:
+        raise HTTPException(
+            403,
+            detail="Only the family owner can transfer ownership."
+        )
+
+    new_owner_membership = member_doc(
+        fid,
+        new_owner_id
+    )
+
+    if not new_owner_membership:
+        raise HTTPException(
+            400,
+            detail="The selected user is not a member of this family."
+        )
+
+    if new_owner_id == user["_id"]:
+        raise HTTPException(
+            400,
+            detail="You are already the family owner."
+        )
+
+    memberships.update_one(
+        {
+            "family_id": fid,
+            "user_id": user["_id"]
+        },
+        {
+            "$set": {"role": "MEMBER"}
+        }
+    )
+
+    memberships.update_one(
+        {
+            "family_id": fid,
+            "user_id": new_owner_id
+        },
+        {
+            "$set": {"role": "OWNER"}
+        }
+    )
+
+    families.update_one(
+        {"_id": fid},
+        {
+            "$set": {
+                "owner_id": new_owner_id
+            }
+        }
+    )
+
+    return {
+        "success": True,
+        "message": "Family ownership transferred successfully."
+    }
 
 @app.post("/api/families/invite/", status_code=201)
 def invite(
@@ -826,6 +1093,177 @@ def decline_invitation(
         False
     )
 
+@app.post("/api/document-requests/", status_code=201)
+def create_document_request(
+    body: DocumentRequestBody,
+    user=Depends(get_current_user)
+):
+    fid = oid(body.family_id)
+    recipient_id = oid(body.recipient_id)
+
+    family = families.find_one({"_id": fid})
+
+    if not family:
+        raise HTTPException(
+            404,
+            detail="Family not found."
+        )
+
+    if not member_doc(fid, user["_id"]):
+        raise HTTPException(
+            403,
+            detail="You are not a member of this family."
+        )
+
+    if not member_doc(fid, recipient_id):
+        raise HTTPException(
+            400,
+            detail="The selected person is not a member of this family."
+        )
+
+    if recipient_id == user["_id"]:
+        raise HTTPException(
+            400,
+            detail="You cannot request a document from yourself."
+        )
+
+    recipient = users.find_one({"_id": recipient_id})
+
+    if not recipient:
+        raise HTTPException(
+            404,
+            detail="Recipient not found."
+        )
+
+    request = {
+        "family_id": fid,
+        "requester_id": user["_id"],
+        "recipient_id": recipient_id,
+        "document_name": body.document_name.strip(),
+        "message": body.message.strip(),
+        "status": "PENDING",
+        "document_id": None,
+        "created_at": now(),
+        "submitted_at": None
+    }
+
+    request_id = document_requests.insert_one(
+        request
+    ).inserted_id
+
+    requester_name = (
+        user.get("first_name") or user["username"]
+    )
+
+    make_notification(
+        recipient_id,
+        "DOCUMENT_REQUEST",
+        f'{requester_name} requested your {body.document_name} document in {family["name"]}.',
+        user["_id"],
+        fid
+    )
+
+    return {
+        "success": True,
+        "message": "Document request sent successfully!",
+        "request": {
+            "id": str(request_id),
+            "family_id": str(fid),
+            "recipient_id": str(recipient_id),
+            "document_name": body.document_name,
+            "message": body.message,
+            "status": "PENDING",
+            "created_at": request["created_at"].isoformat()
+        }
+    }
+
+@app.get("/api/document-requests/received/")
+def received_document_requests(
+    user=Depends(get_current_user)
+):
+    requests = document_requests.find({
+        "recipient_id": user["_id"]
+    }).sort("created_at", DESCENDING)
+
+    result = []
+
+    for request in requests:
+        requester = users.find_one({
+            "_id": request["requester_id"]
+        })
+
+        family = families.find_one({
+            "_id": request["family_id"]
+        })
+
+        result.append({
+            "id": str(request["_id"]),
+            "family_id": str(request["family_id"]),
+            "family_name": family["name"] if family else "",
+            "requester_id": str(request["requester_id"]),
+            "requester_name": (
+                requester.get("first_name") or requester["username"]
+                if requester else "Unknown"
+            ),
+            "document_name": request["document_name"],
+            "message": request["message"],
+            "status": request["status"],
+            "created_at": request["created_at"].isoformat()
+        })
+
+    return {
+        "success": True,
+        "requests": result
+    }
+
+@app.get("/api/document-requests/sent/")
+def sent_document_requests(
+    user=Depends(get_current_user)
+):
+    requests = document_requests.find({
+        "requester_id": user["_id"]
+    }).sort("created_at", DESCENDING)
+
+    result = []
+
+    for request in requests:
+        recipient = users.find_one({
+            "_id": request["recipient_id"]
+        })
+
+        family = families.find_one({
+            "_id": request["family_id"]
+        })
+
+        result.append({
+            "id": str(request["_id"]),
+            "family_id": str(request["family_id"]),
+            "family_name": family["name"] if family else "",
+            "recipient_id": str(request["recipient_id"]),
+            "recipient_name": (
+                recipient.get("first_name") or recipient["username"]
+                if recipient else "Unknown"
+            ),
+            "document_name": request["document_name"],
+            "message": request["message"],
+            "status": request["status"],
+            "document_id": (
+                str(request["document_id"])
+                if request.get("document_id")
+                else None
+            ),
+            "created_at": request["created_at"].isoformat(),
+            "submitted_at": (
+                request["submitted_at"].isoformat()
+                if request.get("submitted_at")
+                else None
+            )
+        })
+
+    return {
+        "success": True,
+        "requests": result
+    }
 
 # --------------------------------------------------
 # DOCUMENT PERMISSIONS
@@ -1068,6 +1506,381 @@ async def upload_document(
         "_id": did
     })
 
+@app.post("/api/document-requests/{request_id}/submit/", status_code=201)
+async def submit_requested_document(
+    request_id: str,
+    file: UploadFile = File(...),
+    expiry_date: Optional[str] = Form(None),
+    user=Depends(get_current_user)
+):
+    rid = oid(request_id)
+
+    request = document_requests.find_one({
+        "_id": rid,
+        "recipient_id": user["_id"],
+        "status": "PENDING"
+    })
+
+    if not request:
+        raise HTTPException(
+            404,
+            detail="Pending document request not found."
+        )
+
+    fid = request["family_id"]
+    requester_id = request["requester_id"]
+
+    if not member_doc(fid, user["_id"]) or not member_doc(fid, requester_id):
+        raise HTTPException(
+            403,
+            detail="Both users must be members of the family."
+        )
+
+    ext = Path(file.filename or "").suffix.lower()
+
+    if ext not in {".pdf", ".jpg", ".jpeg", ".png"}:
+        raise HTTPException(
+            400,
+            detail="Only PDF, JPG, JPEG and PNG files are allowed."
+        )
+
+    content = await file.read()
+
+    if not content:
+        raise HTTPException(
+            400,
+            detail="Please select a file to upload."
+        )
+
+    if len(content) > 4 * 1024 * 1024:
+        raise HTTPException(
+            400,
+            detail="File size cannot exceed 4 MB."
+        )
+
+    exp = None
+
+    if expiry_date:
+        try:
+            exp = datetime.fromisoformat(
+                expiry_date.replace("Z", "+00:00")
+            )
+        except ValueError:
+            raise HTTPException(
+                400,
+                detail="Invalid expiry date."
+            )
+
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+
+    safe_name = f"{str(ObjectId())}{ext}"
+
+    blob_pathname = (
+        f"documents/{user['_id']}/{safe_name}"
+    )
+
+    content_type = (
+        mimetypes.guess_type(file.filename or safe_name)[0]
+        or "application/octet-stream"
+    )
+
+    try:
+        uploaded = await blob.put_blob(
+            blob_pathname,
+            content,
+            access="private",
+            content_type=content_type
+        )
+    except Exception as e:
+        print("REQUEST DOCUMENT UPLOAD ERROR:", repr(e))
+        raise HTTPException(
+            502,
+            detail="Document upload failed. Please try again."
+        )
+
+    doc = {
+        "owner_id": user["_id"],
+        "title": request["document_name"],
+        "category": "other",
+        "visibility": "shared",
+        "family_id": fid,
+        "original_filename": file.filename or safe_name,
+        "blob_pathname": uploaded.pathname,
+        "file_size": len(content),
+        "uploaded_at": now(),
+        "expiry_date": exp
+    }
+
+    try:
+        did = documents.insert_one(doc).inserted_id
+
+        permissions.insert_one({
+            "document_id": did,
+            "family_id": fid,
+            "user_id": requester_id,
+            "granted_by": user["_id"],
+            "granted_at": now()
+        })
+
+        result = document_requests.update_one(
+            {
+                "_id": rid,
+                "status": "PENDING"
+            },
+            {
+                "$set": {
+                    "status": "SUBMITTED",
+                    "document_id": did,
+                    "submitted_at": now()
+                }
+            }
+        )
+
+        if result.modified_count != 1:
+            raise Exception("Document request status could not be updated.")
+
+    except Exception as e:
+        print("REQUEST DOCUMENT SAVE ERROR:", repr(e))
+
+        try:
+            await blob.delete_blob(uploaded.pathname)
+        except Exception:
+            pass
+
+        raise HTTPException(
+            500,
+            detail="Requested document could not be saved."
+        )
+
+    make_notification(
+        requester_id,
+        "DOCUMENT_REQUEST_SUBMITTED",
+        f'{user.get("first_name") or user["username"]} submitted the requested {request["document_name"]} document.',
+        user["_id"],
+        fid,
+        did
+    )
+
+    return {
+        "success": True,
+        "message": "Requested document submitted successfully!",
+        "document": document_json({
+            **doc,
+            "_id": did
+        }),
+        "request_status": "SUBMITTED"
+    }
+
+@app.post("/api/document-requests/{request_id}/complete/")
+def complete_document_request(
+    request_id: str,
+    user=Depends(get_current_user)
+):
+    rid = oid(request_id)
+
+    request = document_requests.find_one({
+        "_id": rid,
+        "requester_id": user["_id"],
+        "status": "SUBMITTED"
+    })
+
+    if not request:
+        raise HTTPException(
+            404,
+            detail="Submitted document request not found."
+        )
+
+    document_requests.update_one(
+        {"_id": rid},
+        {
+            "$set": {
+                "status": "COMPLETED",
+                "completed_at": now()
+            }
+        }
+    )
+
+    make_notification(
+        request["recipient_id"],
+        "DOCUMENT_REQUEST_COMPLETED",
+        f'Your submission for "{request["document_name"]}" has been marked as completed.',
+        user["_id"],
+        request["family_id"],
+        request["document_id"]
+    )
+
+    return {
+        "success": True,
+        "message": "Document request marked as completed.",
+        "status": "COMPLETED"
+    }
+
+@app.post("/api/document-requests/{request_id}/reject/")
+def reject_document_request(
+    request_id: str,
+    user=Depends(get_current_user)
+):
+    rid = oid(request_id)
+
+    request = document_requests.find_one({
+        "_id": rid,
+        "recipient_id": user["_id"],
+        "status": "PENDING"
+    })
+
+    if not request:
+        raise HTTPException(
+            404,
+            detail="Pending document request not found."
+        )
+
+    document_requests.update_one(
+        {"_id": rid},
+        {
+            "$set": {
+                "status": "REJECTED",
+                "rejected_at": now()
+            }
+        }
+    )
+
+    make_notification(
+        request["requester_id"],
+        "DOCUMENT_REQUEST_REJECTED",
+        f'{user.get("first_name") or user["username"]} rejected your request for "{request["document_name"]}".',
+        user["_id"],
+        request["family_id"]
+    )
+
+    return {
+        "success": True,
+        "message": "Document request rejected.",
+        "status": "REJECTED"
+    }
+
+# --------------------------------------------------
+# SHARE EXISTING DOCUMENT WITH FAMILY
+# --------------------------------------------------
+
+@app.post("/api/documents/{document_id}/share/")
+def share_existing_document(
+    document_id: str,
+    body: ShareDocumentBody,
+    user=Depends(get_current_user)
+):
+    did = oid(document_id)
+    fid = oid(body.family_id)
+
+    # Only the document owner can share it.
+    doc = documents.find_one({
+        "_id": did,
+        "owner_id": user["_id"],
+        "is_deleted": {"$ne": True}
+    })
+
+    if not doc:
+        raise HTTPException(
+            404,
+            detail="Document not found or you are not the owner."
+        )
+
+    # Check whether the current user belongs to this family.
+    if not member_doc(fid, user["_id"]):
+        raise HTTPException(
+            403,
+            detail="You are not a member of this family."
+        )
+
+    if not body.member_ids:
+        raise HTTPException(
+            400,
+            detail="Please select at least one family member."
+        )
+
+    try:
+        selected_ids = [oid(x) for x in body.member_ids]
+    except Exception:
+        raise HTTPException(
+            400,
+            detail="Invalid family member selection."
+        )
+
+    if len(selected_ids) != len(set(selected_ids)):
+        raise HTTPException(
+            400,
+            detail="Duplicate family members are not allowed."
+        )
+
+    if user["_id"] in selected_ids:
+        raise HTTPException(
+            400,
+            detail="You cannot share a document with yourself."
+        )
+
+    # Verify that every selected person belongs to this family.
+    valid_members = {
+        m["user_id"]
+        for m in memberships.find({
+            "family_id": fid,
+            "user_id": {"$in": selected_ids}
+        })
+    }
+
+    if valid_members != set(selected_ids):
+        raise HTTPException(
+            400,
+            detail="One or more selected users are not family members."
+        )
+
+    shared_count = 0
+    already_shared = 0
+
+    for uid in selected_ids:
+
+        existing_permission = permissions.find_one({
+    "document_id": did,
+    "user_id": uid
+})
+
+        if existing_permission:
+            already_shared += 1
+            continue
+
+        permissions.insert_one({
+            "document_id": did,
+            "family_id": fid,
+            "user_id": uid,
+            "granted_by": user["_id"],
+            "granted_at": now()
+        })
+
+        person = users.find_one({"_id": uid})
+
+        make_notification(
+            uid,
+            "DOCUMENT_SHARED",
+            f'{user.get("first_name") or user["username"]} shared "{doc["title"]}" with you.',
+            user["_id"],
+            fid,
+            did
+        )
+
+        shared_count += 1
+
+    # Update visibility if at least one permission exists.
+    if permissions.find_one({"document_id": did}):
+        documents.update_one(
+            {"_id": did},
+            {"$set": {"visibility": "shared"}}
+        )
+
+    return {
+        "success": True,
+        "message": "Document sharing completed.",
+        "shared_count": shared_count,
+        "already_shared_count": already_shared
+    }
 
 # --------------------------------------------------
 # REPLACE DOCUMENT
@@ -1282,7 +2095,109 @@ def shared_documents(user=Depends(get_current_user)):
         for d in docs
     ]
 
+@app.get("/api/documents/shared-by-me/")
+def documents_shared_by_me(user=Depends(get_current_user)):
 
+    result = []
+
+    docs = documents.find({
+        "owner_id": user["_id"],
+        "is_deleted": {"$ne": True}
+    })
+
+    for doc in docs:
+
+        shared_permissions = list(permissions.find({
+            "document_id": doc["_id"],
+            "granted_by": user["_id"]
+        }))
+
+        if not shared_permissions:
+            continue
+
+        shared_with = []
+
+        for permission in shared_permissions:
+
+            person = users.find_one({
+                "_id": permission["user_id"]
+            })
+
+            if not person:
+                continue
+
+            family = families.find_one({
+                "_id": permission["family_id"]
+            })
+
+            shared_with.append({
+                "user_id": str(person["_id"]),
+                "name": (
+                    person.get("first_name")
+                    or person.get("username")
+                ),
+                "email": person.get("email"),
+                "family_name": (
+                    family.get("name") if family else None
+                ),
+                "granted_at": (
+                    permission["granted_at"].isoformat()
+                    if permission.get("granted_at")
+                    else None
+                )
+            })
+
+        result.append({
+            **document_json(doc),
+            "shared_with": shared_with
+        })
+
+    return {
+        "success": True,
+        "documents": result
+    }
+
+@app.delete("/api/documents/{document_id}/share/{recipient_id}/")
+def revoke_document_access(
+    document_id: str,
+    recipient_id: str,
+    user=Depends(get_current_user)
+):
+    did = oid(document_id)
+    uid = oid(recipient_id)
+
+    doc = documents.find_one({
+        "_id": did,
+        "owner_id": user["_id"],
+        "is_deleted": {"$ne": True}
+    })
+
+    if not doc:
+        raise HTTPException(
+            404,
+            detail="Document not found or you are not the owner."
+        )
+
+    permission = permissions.find_one({
+        "document_id": did,
+        "user_id": uid,
+        "granted_by": user["_id"]
+    })
+
+    if not permission:
+        raise HTTPException(
+            404,
+            detail="Sharing permission not found."
+        )
+
+    permissions.delete_one({
+        "_id": permission["_id"]
+    })
+
+    return {
+        "success": True,
+        "message": "Document access revoked successfully."
+    }
 # --------------------------------------------------
 # VIEW DOCUMENT
 # --------------------------------------------------

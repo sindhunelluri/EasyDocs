@@ -1,36 +1,35 @@
-
 const API_BASE_URL = `${import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'}/api`;
 
-// Generate a new access token using the refresh token
-async function refreshAccessToken() {
-  const refreshToken = sessionStorage.getItem('refresh_token');
+let refreshPromise = null;
 
-  if (!refreshToken) {
-    throw new Error('Session expired. Please login again.');
-  }
+function sessionExpired() {
+  return Object.assign(new Error('Session expired. Please login again.'), { expired: true });
+}
+
+// Generate a new access token. Parallel requests share one refresh call.
+function refreshAccessToken() {
+  refreshPromise ??= requestNewToken().finally(() => {
+    refreshPromise = null;
+  });
+  return refreshPromise;
+}
+
+async function requestNewToken() {
+  const refresh = sessionStorage.getItem('refresh_token');
+  if (!refresh) throw sessionExpired();
 
   const response = await fetch(`${API_BASE_URL}/token/refresh/`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      refresh: refreshToken,
-    }),
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refresh }),
   });
 
-  if (!response.ok) {
-    throw new Error('Refresh token expired. Please login again.');
-  }
+  if (response.status === 400 || response.status === 401) throw sessionExpired();
+  if (!response.ok) throw new Error('Server error. Please try again.');
 
   const data = await response.json();
-
   sessionStorage.setItem('access_token', data.access);
-
-  if (data.refresh) {
-    sessionStorage.setItem('refresh_token', data.refresh);
-  }
-
+  if (data.refresh) sessionStorage.setItem('refresh_token', data.refresh);
   return data.access;
 }
 
@@ -59,8 +58,10 @@ async function authenticatedFetch(url, options = {}) {
       accessToken = await refreshAccessToken();
       response = await makeRequest(accessToken);
     } catch (error) {
-      sessionStorage.clear();
-      window.location.assign('/login');
+      if (error.expired) {
+        sessionStorage.clear();
+        window.location.assign('/login');
+      }
       throw error;
     }
   }
@@ -72,7 +73,8 @@ async function authenticatedFetch(url, options = {}) {
 async function getErrorMessage(response) {
   try {
     const data = await response.json();
-    return data.detail || data.message || JSON.stringify(data);
+    return data.detail || data.message || data.error ||
+      Object.values(data).flat().join(' ') || 'Something went wrong. Please try again.';
   } catch {
     return 'Something went wrong. Please try again.';
   }
@@ -88,13 +90,11 @@ export async function registerUser(userData) {
     body: JSON.stringify(userData),
   });
 
-  const data = await response.json();
-
   if (!response.ok) {
-    throw new Error(data.detail ? (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)) : (data.message || 'Request failed. Please check your details.'));
+    throw new Error(await getErrorMessage(response));
   }
 
-  return data;
+  return response.json();
 }
 
 // User Login
@@ -107,13 +107,11 @@ export async function loginUser(credentials) {
     body: JSON.stringify(credentials),
   });
 
-  const data = await response.json();
-
   if (!response.ok) {
-    throw new Error(data.detail ? (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)) : (data.message || 'Request failed. Please check your details.'));
+    throw new Error(await getErrorMessage(response));
   }
 
-  return data;
+  return response.json();
 }
 
 // Get User Profile
@@ -121,6 +119,74 @@ export async function getMyProfile() {
   const response = await authenticatedFetch(
     `${API_BASE_URL}/profile/`,
     { method: 'GET' }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+// Update user profile
+export async function updateMyProfile(profileData) {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/profile/`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(profileData),
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+// Change account password
+export async function changePassword(passwordData) {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/change-password/`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(passwordData),
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+// Get saved user settings
+export async function getUserSettings() {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/settings/`,
+    { method: 'GET' }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+// Save user settings
+export async function updateUserSettings(settingsData) {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/settings/`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settingsData),
+    }
   );
 
   if (!response.ok) {
@@ -199,7 +265,7 @@ export async function downloadDocument(documentId, filename) {
   link.click();
   link.remove();
 
-  window.URL.revokeObjectURL(url);
+  setTimeout(() => window.URL.revokeObjectURL(url), 1000);
 }
 
 // View Document
@@ -240,7 +306,7 @@ export async function deleteDocument(documentId) {
     throw new Error(await getErrorMessage(response));
   }
 
-  return response.json();
+  return response.status === 204 ? null : response.json();
 }
 
 // ==========================================
@@ -286,13 +352,27 @@ export async function permanentlyDeleteDocument(documentId) {
     throw new Error(await getErrorMessage(response));
   }
 
-  return response.json();
+  return response.status === 204 ? null : response.json();
 }
 
 // Get documents shared with the logged-in user
 export async function getSharedDocuments() {
   const response = await authenticatedFetch(
     `${API_BASE_URL}/documents/shared/`,
+    { method: 'GET' }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+// Get documents shared by the logged-in user
+export async function getDocumentsSharedByMe() {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/documents/shared-by-me/`,
     { method: 'GET' }
   );
 
@@ -315,6 +395,20 @@ export async function getMyFamilies() {
   }
 
   return response.json();
+}
+
+// Leave a family
+export async function leaveFamily(familyId) {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/families/${familyId}/leave/`,
+    { method: 'DELETE' }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.status === 204 ? null : response.json();
 }
 
 // Create a family
@@ -438,11 +532,163 @@ export async function acceptFamilyInvitation(invitationId) {
   return response.json();
 }
 
+
+
 // Decline a family invitation
 export async function declineFamilyInvitation(invitationId) {
   const response = await authenticatedFetch(
     `${API_BASE_URL}/families/invitations/${invitationId}/decline/`,
     { method: 'POST' }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+// ==========================================
+// DOCUMENT REQUEST APIs
+// ==========================================
+
+// Create a document request
+export async function createDocumentRequest(requestData) {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/document-requests/`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(requestData),
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+// Get received document requests
+export async function getReceivedDocumentRequests() {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/document-requests/received/`,
+    { method: 'GET' }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+// Get sent document requests
+export async function getSentDocumentRequests() {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/document-requests/sent/`,
+    { method: 'GET' }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+// Submit a requested document
+export async function submitRequestedDocument(requestId, formData) {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/document-requests/${requestId}/submit/`,
+    {
+      method: 'POST',
+      body: formData,
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+// Mark a document request as completed
+export async function completeDocumentRequest(requestId) {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/document-requests/${requestId}/complete/`,
+    { method: 'POST' }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+// Reject a document request
+export async function rejectDocumentRequest(requestId) {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/document-requests/${requestId}/reject/`,
+    { method: 'POST' }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+export async function revokeDocumentAccess(documentId, recipientId) {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/documents/${documentId}/share/${recipientId}/`,
+    { method: 'DELETE' }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.status === 204 ? null : response.json();
+}
+
+export async function shareDocumentWithFamily(documentId, data) {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/documents/${documentId}/share/`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(data)
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+export async function transferFamilyOwnership(familyId, newOwnerId) {
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/families/${familyId}/transfer-ownership/`,
+    {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        new_owner_id: newOwnerId
+      })
+    }
   );
 
   if (!response.ok) {

@@ -1,10 +1,13 @@
-
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import {
   getMyProfile,
+  updateMyProfile,
+  changePassword,
   getDocuments,
+  getUserSettings,
+  updateUserSettings,
   uploadDocument,
   replaceDocument,
   downloadDocument,
@@ -12,7 +15,12 @@ import {
   viewDocument,
   getDocumentForSharing,
   getSharedDocuments,
+  getDocumentsSharedByMe,
+  revokeDocumentAccess,
+  shareDocumentWithFamily,
   getMyFamilies,
+  leaveFamily,
+  transferFamilyOwnership,
   createFamily,
   getFamilyMembers,
   inviteFamilyMember,
@@ -21,6 +29,12 @@ import {
   getPendingFamilyInvitations,
   acceptFamilyInvitation,
   declineFamilyInvitation,
+  createDocumentRequest,
+  getReceivedDocumentRequests,
+  getSentDocumentRequests,
+  submitRequestedDocument,
+  completeDocumentRequest,
+  rejectDocumentRequest,
   getRecycleBin,
   restoreDocument,
   permanentlyDeleteDocument,
@@ -57,6 +71,7 @@ import {
   Lock,
   Sun,
   Moon,
+  RefreshCw,
 } from 'lucide-react';
 
 const categories = [
@@ -77,6 +92,7 @@ const navigationItems = [
   { id: 'upload', label: 'Upload Document', icon: Upload },
   { id: 'shared', label: 'Shared with Me', icon: Users },
   { id: 'family', label: 'Family Management', icon: Users },
+  { id: 'requests', label: 'Document Requests', icon: Users },
   { id: 'reminders', label: 'Expiry Reminders', icon: Clock },
   { id: 'recycle', label: 'Recycle Bin', icon: Trash2 },
   { id: 'settings', label: 'Settings', icon: Settings },
@@ -115,6 +131,7 @@ export default function Dashboard() {
   const [recycleDocuments, setRecycleDocuments] = useState([]);
   const [recycleLoading, setRecycleLoading] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -138,6 +155,15 @@ export default function Dashboard() {
   const [replacing, setReplacing] = useState(false);
 
   const [sharedDocuments, setSharedDocuments] = useState([]);
+  const [documentsSharedByMe, setDocumentsSharedByMe] = useState([]);
+  const [sharedByMeLoading, setSharedByMeLoading] = useState(false);
+  // Share existing document states
+  const [sharingDocument, setSharingDocument] = useState(null);
+  const [shareFamilyId, setShareFamilyId] = useState('');
+  const [shareFamilyMembers, setShareFamilyMembers] = useState([]);
+  const [shareSelectedMembers, setShareSelectedMembers] = useState([]);
+  const [shareLoading, setShareLoading] = useState(false);
+  const [shareSubmitting, setShareSubmitting] = useState(false);
   const [families, setFamilies] = useState([]);
   const [familyMembers, setFamilyMembers] = useState([]);
 
@@ -150,6 +176,7 @@ export default function Dashboard() {
   const [inviteEmail, setInviteEmail] = useState('');
   const [managementFamilyId, setManagementFamilyId] = useState('');
   const [managementMembers, setManagementMembers] = useState([]);
+  const [newFamilyOwnerId, setNewFamilyOwnerId] = useState('');
   const [familyActionLoading, setFamilyActionLoading] = useState(false);
 
   // Notification states
@@ -161,6 +188,18 @@ export default function Dashboard() {
   // Family invitation states
   const [pendingInvitations, setPendingInvitations] = useState([]);
   const [invitationActionLoading, setInvitationActionLoading] = useState(null);
+
+  // Document Request states
+const [receivedRequests, setReceivedRequests] = useState([]);
+const [sentRequests, setSentRequests] = useState([]);
+const [requestFamilyId, setRequestFamilyId] = useState('');
+const [requestMembers, setRequestMembers] = useState([]);
+const [requestRecipient, setRequestRecipient] = useState('');
+const [requestDocumentName, setRequestDocumentName] = useState('');
+const [requestMessage, setRequestMessage] = useState('');
+const [requestLoading, setRequestLoading] = useState(false);
+const [requestActionLoading, setRequestActionLoading] = useState(null);
+const [requestFiles, setRequestFiles] = useState({});
 
   const [query, setQuery] = useState('');
 
@@ -185,6 +224,33 @@ export default function Dashboard() {
   };
 
   const [filter, setFilter] = useState('all');
+  // Settings states
+const [reminderInterval, setReminderInterval] = useState('30');
+const [reminderChannel, setReminderChannel] = useState('in-app');
+const [autoLogoutMinutes, setAutoLogoutMinutes] = useState(
+  () => localStorage.getItem('easydocs_auto_logout') || '30'
+);
+// Edit Profile states
+const [isEditingProfile, setIsEditingProfile] = useState(false);
+const [profileSaving, setProfileSaving] = useState(false);
+const [profileMessage, setProfileMessage] = useState('');
+// Change Password states
+const [passwordForm, setPasswordForm] = useState({
+  current_password: '',
+  new_password: '',
+  confirm_password: '',
+});
+const [passwordSaving, setPasswordSaving] = useState(false);
+const [passwordMessage, setPasswordMessage] = useState('');
+const [showPasswordForm, setShowPasswordForm] = useState(false);
+const [profileForm, setProfileForm] = useState({
+  first_name: '',
+  last_name: '',
+  email: '',
+  mobile_number: '',
+});
+const [settingsSaving, setSettingsSaving] = useState(false);
+const [settingsMessage, setSettingsMessage] = useState('');
 
   async function loadDocuments() {
     const data = await getDocuments();
@@ -226,6 +292,48 @@ export default function Dashboard() {
     }
   }
 
+  const handleLeaveFamily = async (familyId, familyName) => {
+  const confirmed = window.confirm(
+    `Are you sure you want to leave "${familyName}"? You will lose access to documents shared with you in this family.`
+  );
+
+  if (!confirmed) return;
+
+  try {
+    await leaveFamily(familyId);
+    alert('You have left the family successfully.');
+    setManagementFamilyId('');
+    setManagementMembers([]);
+    await loadFamilies();
+  } catch (error) {
+    alert(error.message || 'Unable to leave this family.');
+  }
+};
+
+const handleTransferOwnership = async (familyId, familyName, newOwnerId) => {
+  const confirmed = window.confirm(
+    `Are you sure you want to transfer ownership of "${familyName}"? You will become a regular member.`
+  );
+
+  if (!confirmed) return;
+
+  try {
+    await transferFamilyOwnership(familyId, newOwnerId);
+
+    alert('Family ownership transferred successfully.');
+
+    setNewFamilyOwnerId('');
+
+    await loadFamilies();
+
+    const data = await getFamilyMembers(familyId);
+    setManagementMembers(data.members || []);
+
+  } catch (error) {
+    alert(error.message || 'Unable to transfer family ownership.');
+  }
+};
+
   async function loadSharedDocuments() {
     try {
       const data = await getSharedDocuments();
@@ -239,6 +347,40 @@ export default function Dashboard() {
       setError(err.message);
     }
   }
+
+  async function loadDocumentsSharedByMe() {
+  setSharedByMeLoading(true);
+
+  try {
+    const data = await getDocumentsSharedByMe();
+
+    setDocumentsSharedByMe(
+      Array.isArray(data)
+        ? data
+        : data.documents || []
+    );
+  } catch (err) {
+    setError(err.message);
+  } finally {
+    setSharedByMeLoading(false);
+  }
+}
+
+  const handleRevokeAccess = async (documentId, recipientId, personName) => {
+  const confirmed = window.confirm(
+    `Are you sure you want to revoke document access for ${personName}?`
+  );
+
+  if (!confirmed) return;
+
+  try {
+    await revokeDocumentAccess(documentId, recipientId);
+    alert('Document access revoked successfully.');
+    await loadDocumentsSharedByMe();
+  } catch (error) {
+    alert(error.message || 'Unable to revoke document access.');
+  }
+};
 
   // Load notifications
   async function loadNotifications() {
@@ -267,6 +409,153 @@ export default function Dashboard() {
     }
   }
 
+  // Load sent and received document requests
+async function loadDocumentRequests() {
+  try {
+    setRequestLoading(true);
+
+    const [receivedData, sentData] = await Promise.all([
+      getReceivedDocumentRequests(),
+      getSentDocumentRequests(),
+    ]);
+
+    setReceivedRequests(receivedData.requests || []);
+    setSentRequests(sentData.requests || []);
+  } catch (err) {
+    setError(err.message);
+  } finally {
+    setRequestLoading(false);
+  }
+}
+
+// Load members of the selected family for document requests
+async function handleRequestFamilyChange(familyId) {
+  setRequestFamilyId(familyId);
+  setRequestRecipient('');
+  setRequestMembers([]);
+
+  if (!familyId) return;
+
+  try {
+    const data = await getFamilyMembers(familyId);
+    setRequestMembers(data.members || []);
+  } catch (err) {
+    setError(err.message);
+  }
+}
+
+// Send a document request
+async function handleCreateDocumentRequest(e) {
+  e.preventDefault();
+
+  if (!requestFamilyId || !requestRecipient || !requestDocumentName.trim()) {
+    setError('Please select a family, member, and document name.');
+    return;
+  }
+
+  try {
+    setRequestLoading(true);
+    setError('');
+    setSuccess('');
+
+    await createDocumentRequest({
+      family_id: requestFamilyId,
+      recipient_id: requestRecipient,
+      document_name: requestDocumentName.trim(),
+      message: requestMessage.trim(),
+    });
+
+    setRequestDocumentName('');
+    setRequestMessage('');
+    setRequestRecipient('');
+    setSuccess('Document request sent successfully.');
+
+    await loadDocumentRequests();
+  } catch (err) {
+    setError(err.message);
+  } finally {
+    setRequestLoading(false);
+  }
+}
+
+// Submit a requested document
+async function handleSubmitRequestedDocument(requestId) {
+  const file = requestFiles[requestId];
+
+  // request size check
+  if (file && file.size > 4 * 1024 * 1024) {
+    setError('File size cannot exceed 4 MB.');
+    return;
+  }
+
+  if (!file) {
+    setError('Please select a document to upload.');
+    return;
+  }
+
+  try {
+    setRequestActionLoading(requestId);
+    setError('');
+    setSuccess('');
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    await submitRequestedDocument(requestId, formData);
+
+    setRequestFiles((prev) => {
+      const updated = { ...prev };
+      delete updated[requestId];
+      return updated;
+    });
+
+    setSuccess('Requested document submitted successfully.');
+    await loadDocumentRequests();
+    await loadNotifications();
+  } catch (err) {
+    setError(err.message);
+  } finally {
+    setRequestActionLoading(null);
+  }
+}
+
+// Reject a document request
+async function handleRejectDocumentRequest(requestId) {
+  try {
+    setRequestActionLoading(requestId);
+    setError('');
+    setSuccess('');
+
+    await rejectDocumentRequest(requestId);
+
+    setSuccess('Document request rejected.');
+    await loadDocumentRequests();
+    await loadNotifications();
+  } catch (err) {
+    setError(err.message);
+  } finally {
+    setRequestActionLoading(null);
+  }
+}
+
+// Mark a submitted document request as completed
+async function handleCompleteDocumentRequest(requestId) {
+  try {
+    setRequestActionLoading(requestId);
+    setError('');
+    setSuccess('');
+
+    await completeDocumentRequest(requestId);
+
+    setSuccess('Document request marked as completed.');
+    await loadDocumentRequests();
+    await loadNotifications();
+  } catch (err) {
+    setError(err.message);
+  } finally {
+    setRequestActionLoading(null);
+  }
+}
   // Open or close notification dropdown
   const handleNotificationToggle = async () => {
     const willOpen = !notificationOpen;
@@ -414,6 +703,7 @@ export default function Dashboard() {
     const familyId = event.target.value;
 
     setManagementFamilyId(familyId);
+    setNewFamilyOwnerId(''); // family changed
     setManagementMembers([]);
     setError('');
 
@@ -440,6 +730,9 @@ export default function Dashboard() {
       try {
         const profileData = await getMyProfile();
         setUser(profileData.user);
+        const settingsData = await getUserSettings();
+        setReminderInterval(settingsData.settings.reminder_interval);
+        setReminderChannel(settingsData.settings.reminder_channel);
 
         await loadDocuments();
         await loadFamilies();
@@ -451,8 +744,7 @@ export default function Dashboard() {
         ]);
       } catch (err) {
         setError(err.message);
-        sessionStorage.clear();
-        navigate('/login');
+        if (!sessionStorage.getItem('access_token')) navigate('/login');
       } finally {
         setLoading(false);
       }
@@ -464,14 +756,44 @@ export default function Dashboard() {
   useEffect(() => {
     if (activeSection === 'shared') {
       loadSharedDocuments();
+      loadDocumentsSharedByMe();
     }
   }, [activeSection]);
 
   useEffect(() => {
-  if (activeSection === 'recycle') {
+  if (activeSection === 'recycle' || activeSection === 'settings') {
     loadRecycleBin();
   }
 }, [activeSection]);
+
+useEffect(() => {
+  if (
+    activeSection === 'requests' ||
+    activeSection === 'family'
+  ) {
+    loadDocumentRequests();
+  }
+}, [activeSection]);
+
+  // auto logout timer
+  useEffect(() => {
+    localStorage.setItem('easydocs_auto_logout', autoLogoutMinutes);
+    let timer;
+    const reset = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        sessionStorage.clear();
+        navigate('/login');
+      }, Number(autoLogoutMinutes) * 60000);
+    };
+    const events = ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'];
+    events.forEach((name) => window.addEventListener(name, reset));
+    reset();
+    return () => {
+      clearTimeout(timer);
+      events.forEach((name) => window.removeEventListener(name, reset));
+    };
+  }, [autoLogoutMinutes, navigate]);
 
   const handleLogout = () => {
     sessionStorage.clear();
@@ -484,6 +806,93 @@ export default function Dashboard() {
     setError('');
     setSuccess('');
   };
+
+  const handleRefresh = async () => {
+  try {
+    setRefreshing(true);
+    setError('');
+    setSuccess('');
+
+    switch (activeSection) {
+      case 'overview':
+        await Promise.all([
+          loadDocuments(),
+          loadFamilies(),
+          loadSharedDocuments(),
+          loadNotifications(),
+          loadPendingInvitations(),
+        ]);
+        break;
+
+      case 'documents':
+        await loadDocuments();
+        break;
+
+      case 'upload':
+        await loadFamilies();
+        break;
+
+      case 'shared':
+        await Promise.all([
+          loadSharedDocuments(),
+          loadDocumentsSharedByMe(),
+        ]);
+        break;
+
+      case 'family':
+        await Promise.all([
+          loadFamilies(),
+          loadDocumentRequests(),
+        ]);
+
+        if (managementFamilyId) {
+          const data = await getFamilyMembers(managementFamilyId);
+          setManagementMembers(data.members || []);
+        }
+        break;
+
+      case 'requests':
+        await Promise.all([
+          loadDocumentRequests(),
+          loadFamilies(),
+        ]);
+        break;
+
+      case 'reminders':
+        await loadNotifications();
+        break;
+
+      case 'recycle':
+        await loadRecycleBin();
+        break;
+
+      case 'settings': {
+        const [profileData, settingsData] = await Promise.all([
+          getMyProfile(),
+          getUserSettings(),
+        ]);
+
+        setUser(profileData.user);
+        setReminderInterval(settingsData.settings.reminder_interval);
+        setReminderChannel(settingsData.settings.reminder_channel);
+
+        await Promise.all([
+          loadDocuments(),
+          loadRecycleBin(),
+        ]);
+        break;
+      }
+
+      default:
+        break;
+    }
+  } catch (err) {
+    setError(err.message || 'Failed to refresh this page.');
+  } finally {
+    setRefreshing(false);
+  }
+};
+
 
   const handleUpload = async (event) => {
     event.preventDefault();
@@ -683,6 +1092,70 @@ export default function Dashboard() {
     }
   };
 
+  const handleOpenShareModal = (document) => {
+  setSharingDocument(document);
+  setShareFamilyId('');
+  setShareFamilyMembers([]);
+  setShareSelectedMembers([]);
+  setShareLoading(false);
+  setShareSubmitting(false);
+  setError('');
+  setSuccess('');
+};
+
+const handleShareFamilyChange = async (familyId) => {
+  setShareFamilyId(familyId);
+  setShareFamilyMembers([]);
+  setShareSelectedMembers([]);
+
+  if (!familyId) return;
+
+  try {
+    setShareLoading(true);
+    const data = await getFamilyMembers(familyId);
+    setShareFamilyMembers(data.members || []);
+  } catch (error) {
+    setError(error.message || 'Failed to load family members.');
+  } finally {
+    setShareLoading(false);
+  }
+};
+
+const handleShareMemberSelection = (memberId) => {
+  setShareSelectedMembers((prev) =>
+    prev.includes(memberId)
+      ? prev.filter((id) => id !== memberId)
+      : [...prev, memberId]
+  );
+};
+
+const handleShareExistingDocument = async () => {
+  if (!sharingDocument || !shareFamilyId || shareSelectedMembers.length === 0) {
+    setError('Select a family and at least one member.');
+    return;
+  }
+
+  try {
+    setShareSubmitting(true);
+    setError('');
+
+    const result = await shareDocumentWithFamily(sharingDocument.id, {
+      family_id: shareFamilyId,
+      member_ids: shareSelectedMembers
+    });
+
+    setSuccess(result.message || 'Document shared successfully.');
+    setSharingDocument(null);
+
+    await loadDocumentsSharedByMe();
+    await loadDocuments();
+  } catch (error) {
+    setError(error.message || 'Failed to share document.');
+  } finally {
+    setShareSubmitting(false);
+  }
+};
+
   const closePreview = () => {
     if (previewUrl) {
       URL.revokeObjectURL(previewUrl);
@@ -828,6 +1301,198 @@ const renderRecycleBin = () => (
   </section>
 );
 
+// ==========================================
+// DOCUMENT REQUESTS SECTION
+// ==========================================
+
+const renderDocumentRequests = () => (
+  <section className="my-documents-section document-request-section">
+    <div className="document-section-heading">
+      <div>
+        <h2>Document Requests</h2>
+        <p>Request important documents from your family members.</p>
+      </div>
+      <FileText size={28} />
+    </div>
+
+    {requestLoading ? (
+      <div className="dashboard-empty">
+        <Loader2 size={30} className="spin-icon" />
+        <p>Loading document requests...</p>
+      </div>
+    ) : (
+      <>
+        {/* CREATE REQUEST FORM */}
+        <div className="upload-form document-request-form">
+          <h3>Send a Document Request</h3>
+
+          <form onSubmit={handleCreateDocumentRequest}>
+            <label>Select Family</label>
+            <select
+              value={requestFamilyId}
+              onChange={(e) => handleRequestFamilyChange(e.target.value)}
+              required
+            >
+              <option value="">Choose a family</option>
+              {families.map((family) => (
+                <option key={family.id} value={family.id}>
+                  {family.name}
+                </option>
+              ))}
+            </select>
+
+            <label>Select Family Member</label>
+            <select
+              value={requestRecipient}
+              onChange={(e) => setRequestRecipient(e.target.value)}
+              required
+              disabled={!requestFamilyId}
+            >
+              <option value="">Choose a member</option>
+              {requestMembers
+                .filter((member) => member.id !== user?.id)
+                .map((member) => (
+                  <option key={member.id} value={member.id}>
+                    {member.first_name || member.username || member.email}
+                  </option>
+                ))}
+            </select>
+
+            <label>Document Name</label>
+            <input
+              type="text"
+              value={requestDocumentName}
+              onChange={(e) => setRequestDocumentName(e.target.value)}
+              placeholder="e.g. Aadhaar Card, PAN Card"
+              maxLength={150}
+              required
+            />
+
+            <label>Message (Optional)</label>
+            <textarea
+              value={requestMessage}
+              onChange={(e) => setRequestMessage(e.target.value)}
+              placeholder="Add a message..."
+              maxLength={500}
+            />
+
+            <button type="submit" disabled={requestLoading}>
+              Send Request
+            </button>
+          </form>
+        </div>
+
+        {/* RECEIVED REQUESTS */}
+        <div className="documents-list document-requests-list">
+          <h3>Received Requests</h3>
+
+          {receivedRequests.length === 0 ? (
+            <p className="dashboard-empty">
+              No requests received yet.
+            </p>
+          ) : (
+            receivedRequests.map((request) => (
+              <div className="document-item document-request-card" key={request.id}>
+                <FileText size={28} />
+
+                <div className="document-item-info document-request-info">
+                  <h3>{request.document_name}</h3>
+                  <p>Requested by: {request.requester_name}</p>
+
+                  {request.message && (
+                    <small>{request.message}</small>
+                  )}
+
+                  <span className={`request-status ${request.status.toLowerCase()}`}>
+                    {request.status}
+                  </span>
+                </div>
+
+                {request.status === 'PENDING' && (
+                  <div className="document-request-actions">
+                    <input
+                      type="file"
+                      accept=".pdf,.jpg,.jpeg,.png"
+                      onChange={(e) =>
+                        setRequestFiles((prev) => ({
+                          ...prev,
+                          [request.id]: e.target.files[0] || null,
+                        }))
+                      }
+                    />
+
+                    <button
+                      type="button"
+                      className="request-action-button"
+                      disabled={requestActionLoading === request.id}
+                      onClick={() => handleSubmitRequestedDocument(request.id)}
+                    >
+                      {requestActionLoading === request.id
+                        ? 'Uploading...'
+                        : 'Upload'}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="request-reject-button"
+                      disabled={requestActionLoading === request.id}
+                      onClick={() => handleRejectDocumentRequest(request.id)}
+                    >
+                      Reject
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* SENT REQUESTS */}
+        <div className="documents-list document-requests-list">
+          <h3>Sent Requests</h3>
+
+          {sentRequests.length === 0 ? (
+            <p className="dashboard-empty">
+              No requests sent yet.
+            </p>
+          ) : (
+            sentRequests.map((request) => (
+              <div className="document-item document-request-card" key={request.id}>
+                <FileText size={28} />
+
+                <div className="document-item-info document-request-info">
+                  <h3>{request.document_name}</h3>
+                  <p>Sent to: {request.recipient_name}</p>
+
+                  <span className={`request-status ${request.status.toLowerCase()}`}>
+                    {request.status}
+                  </span>
+                </div>
+
+                {request.status === 'SUBMITTED' && (
+                  <div className="document-request-actions">
+                    <button
+                      type="button"
+                      className="request-action-button"
+                      disabled={requestActionLoading === request.id}
+                      onClick={() => handleCompleteDocumentRequest(request.id)}
+                    >
+                      {requestActionLoading === request.id
+                        ? 'Please wait...'
+                        : 'Mark Completed'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      </>
+    )}
+  </section>
+);
+
+
   const renderUploadForm = () => (
     <section className="document-upload-section">
       <div className="document-section-heading">
@@ -947,7 +1612,7 @@ const renderRecycleBin = () => (
           <input
             type="date"
             value={expiryDate}
-            min={new Date().toISOString().split('T')[0]}
+            min={new Date().toLocaleDateString('en-CA')}
             onChange={(e) => setExpiryDate(e.target.value)}
           />
 
@@ -1132,13 +1797,23 @@ const renderRecycleBin = () => (
                     <Download size={18} />
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => handleShare(document)}
-                    title="Share document"
-                  >
-                    <Share2 size={18} />
-                  </button>
+                  {/* External Share */}
+<button
+  type="button"
+  onClick={() => handleShare(document)}
+  title="Share document externally"
+>
+  <Share2 size={18} />
+</button>
+
+{/* Share with Family */}
+<button
+  type="button"
+  onClick={() => handleOpenShareModal(document)}
+  title="Share with family members"
+>
+  <Users size={18} />
+</button>
 
                   <button
                     type="button"
@@ -1250,7 +1925,7 @@ const renderRecycleBin = () => (
 
           <p>
             <Lock size={16} />
-            Private documents stay with you. Only the members you select can open a shared one.
+             Private documents stay with you. Only the members you select can open a shared one.
           </p>
         </div>
 
@@ -1278,29 +1953,22 @@ const renderRecycleBin = () => (
   );
 
   const renderSharedDocuments = () => (
+  <>
+    {/* Shared with Me */}
     <section className="my-documents-section">
       <div className="document-section-heading">
         <div>
           <h2>Shared with Me</h2>
-
-          <p>
-            Documents your family members have shared with you.
-          </p>
+          <p>Documents your family members have shared with you.</p>
         </div>
-
         <Users size={28} />
       </div>
 
       {sharedDocuments.length === 0 ? (
         <div className="dashboard-empty">
           <FolderOpen size={42} />
-
           <h2>No shared documents yet</h2>
-
-          <p>
-            Documents shared with you by your family members
-            will appear here.
-          </p>
+          <p>Documents shared with you will appear here.</p>
         </div>
       ) : (
         <div className="documents-list">
@@ -1310,31 +1978,20 @@ const renderRecycleBin = () => (
 
               <div className="document-item-info">
                 <h3>{document.title}</h3>
-
                 <p>
                   {categories.find(
                     (item) => item.value === document.category
                   )?.label || 'Other Documents'}
                 </p>
-
                 <small>{document.original_filename}</small>
                 <small>Shared with you</small>
               </div>
 
               <div className="document-item-actions">
-                <button
-                  type="button"
-                  onClick={() => handleView(document)}
-                  title="View document"
-                >
+                <button type="button" onClick={() => handleView(document)}>
                   <Eye size={18} />
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleDownload(document)}
-                  title="Download document"
-                >
+                <button type="button" onClick={() => handleDownload(document)}>
                   <Download size={18} />
                 </button>
               </div>
@@ -1343,7 +2000,68 @@ const renderRecycleBin = () => (
         </div>
       )}
     </section>
-  );
+
+    {/* Shared by Me */}
+    <section className="my-documents-section">
+      <div className="document-section-heading">
+        <div>
+          <h2>Shared by Me</h2>
+          <p>Documents you have shared with family members.</p>
+        </div>
+        <Users size={28} />
+      </div>
+
+      {sharedByMeLoading ? (
+        <p>Loading shared documents...</p>
+      ) : documentsSharedByMe.length === 0 ? (
+        <div className="dashboard-empty">
+          <FolderOpen size={42} />
+          <h2>You haven't shared any documents yet</h2>
+          <p>Your shared documents will appear here.</p>
+        </div>
+      ) : (
+        <div className="documents-list">
+          {documentsSharedByMe.map((document) => (
+            <div className="document-item" key={document.id}>
+              <FileType name={document.original_filename} />
+
+              <div className="document-item-info">
+                <h3>{document.title}</h3>
+                <small>{document.original_filename}</small>
+
+                <p>Shared with:</p>
+
+                {document.shared_with.map((person) => (
+  <div className="shared-person-item" key={person.user_id}>
+    <div>
+      <small>
+        {person.name} ({person.email}) — {person.family_name}
+      </small>
+    </div>
+
+    <button
+      type="button"
+      className="revoke-access-btn"
+      onClick={() =>
+        handleRevokeAccess(
+          document.id,
+          person.user_id,
+          person.name
+        )
+      }
+    >
+      Revoke Access
+    </button>
+  </div>
+))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  </>
+);
 
   const renderFamilyManagement = () => (
     <section className="my-documents-section">
@@ -1453,19 +2171,132 @@ const renderRecycleBin = () => (
                 </div>
 
                 <div className="document-item-info">
-                  <h3>{family.name}</h3>
-                  <small>Role: {family.role}</small>
-                </div>
+  <h3>{family.name}</h3>
+  <small>Role: {family.role}</small>
+
+  {family.role !== 'OWNER' && (
+    <button
+      type="button"
+      className="leave-family-btn"
+      onClick={() => handleLeaveFamily(family.id, family.name)}
+    >
+      Leave Family
+    </button>
+  )}
+</div>
               </div>
             ))}
           </div>
         )}
       </div>
 
+      {/* PENDING DOCUMENT REQUESTS */}
+<div className="document-upload-section">
+  <h3>Pending Document Requests</h3>
+  <p>Review document requests sent by your family members.</p>
+
+  {receivedRequests.filter(
+    (request) => request.status === 'PENDING'
+  ).length === 0 ? (
+    <p>No pending document requests.</p>
+  ) : (
+    <div className="documents-list">
+      {receivedRequests
+        .filter((request) => request.status === 'PENDING')
+        .map((request) => (
+          <div
+            className="document-item document-request-card"
+            key={request.id}
+          >
+            <FileText size={28} />
+
+            <div className="document-item-info document-request-info">
+              <h3>{request.document_name}</h3>
+              <p>Requested by: {request.requester_name}</p>
+              {request.message && <small>{request.message}</small>}
+            </div>
+
+            <div className="document-request-actions">
+              <input
+                type="file"
+                accept=".pdf,.jpg,.jpeg,.png"
+                onChange={(e) =>
+                  setRequestFiles((prev) => ({
+                    ...prev,
+                    [request.id]: e.target.files[0] || null,
+                  }))
+                }
+              />
+
+              <button
+                type="button"
+                className="request-action-button"
+                disabled={requestActionLoading === request.id}
+                onClick={() => handleSubmitRequestedDocument(request.id)}
+              >
+                {requestActionLoading === request.id
+                  ? 'Uploading...'
+                  : 'Upload'}
+              </button>
+
+              <button
+                type="button"
+                className="request-reject-button"
+                disabled={requestActionLoading === request.id}
+                onClick={() => handleRejectDocumentRequest(request.id)}
+              >
+                Reject
+              </button>
+            </div>
+          </div>
+        ))}
+    </div>
+  )}
+</div>
+
       {/* Family Members */}
       {managementFamilyId && (
         <div className="document-upload-section">
           <h3>Family Members</h3>
+          {families.find(
+  (family) => String(family.id) === managementFamilyId
+)?.role === 'OWNER' && (
+  <div className="document-form-group">
+    <label>Transfer Ownership To</label>
+
+    <select
+      value={newFamilyOwnerId}
+      onChange={(e) => setNewFamilyOwnerId(e.target.value)}
+    >
+      <option value="">Select a family member</option>
+
+      {managementMembers
+        .filter((member) => member.role !== 'OWNER')
+        .map((member) => (
+          <option key={member.id} value={member.id}>
+            {member.first_name || member.username} ({member.email})
+          </option>
+        ))}
+    </select>
+
+    <button
+      type="button"
+      className="document-upload-btn"
+      disabled={!newFamilyOwnerId || familyActionLoading}
+      onClick={() =>
+        handleTransferOwnership(
+          managementFamilyId,
+          families.find(
+            (family) => String(family.id) === managementFamilyId
+          )?.name,
+          newFamilyOwnerId
+        )
+      }
+    >
+      Transfer Ownership
+    </button>
+  </div>
+)}
 
           {managementMembers.length === 0 ? (
             <p>No family members found.</p>
@@ -1562,69 +2393,323 @@ const renderRecycleBin = () => (
     );
   };
 
-  const renderPlaceholder = (section) => {
-    const placeholderContent = {
-      shared: {
-        icon: Users,
-        title: 'Shared with Me',
-        description:
-          'Documents shared with you by your family members will appear here.',
-      },
-      reminders: {
-        icon: Bell,
-        title: 'Expiry Reminders',
-        description:
-          'Your warranty, insurance and document expiry reminders will appear here.',
-      },
-      settings: {
-        icon: Settings,
-        title: 'Settings',
-        description:
-          'Account preferences and language settings will be available here.',
-      },
-    };
+  const handleSaveSettings = async () => {
+  try {
+    setSettingsSaving(true);
+    setSettingsMessage('');
 
-    if (section === 'settings') {
-      const details = [
-        ['Name', [user.first_name, user.last_name].filter(Boolean).join(' ')],
-        ['Username', user.username],
-        ['Email', user.email],
-        ['Mobile number', user.mobile_number],
-      ].filter(([, value]) => value);
+    await updateUserSettings({
+      reminder_interval: reminderInterval,
+      reminder_channel: reminderChannel,
+    });
 
-      return (
-        <section className="my-documents-section">
-          <h2>Your account</h2>
+    setSettingsMessage('Settings saved successfully!');
+  } catch (err) {
+    setSettingsMessage(err.message || 'Failed to save settings.');
+  } finally {
+    setSettingsSaving(false);
+  }
+};
 
-          <dl>
-            {details.map(([label, value]) => (
-              <div key={label}>
-                <dt>{label}</dt>
-                <dd>{value}</dd>
-              </div>
-            ))}
-          </dl>
+const handleEditProfile = () => {
+  setProfileForm({
+    first_name: user?.first_name || '',
+    last_name: user?.last_name || '',
+    email: user?.email || '',
+    mobile_number: user?.mobile_number || '',
+  });
 
-          <p>Editing your profile and language is not available yet.</p>
-        </section>
-      );
-    }
+  setProfileMessage('');
+  setIsEditingProfile(true);
+};
 
-    const content = placeholderContent[section];
-    const Icon = content.icon;
+const handleChangePassword = async () => {
+  try {
+    setPasswordSaving(true);
+    setPasswordMessage('');
 
-    return (
-      <section className="dashboard-placeholder">
-        <Icon size={48} />
+    await changePassword(passwordForm);
 
-        <h2>{content.title}</h2>
+    setPasswordForm({
+      current_password: '',
+      new_password: '',
+      confirm_password: '',
+    });
 
-        <p>{content.description}</p>
+    setShowPasswordForm(false);
+    setPasswordMessage('Password changed successfully!');
+  } catch (err) {
+    setPasswordMessage(err.message || 'Failed to change password.');
+  } finally {
+    setPasswordSaving(false);
+  }
+};
 
-        <span>Coming Soon</span>
-      </section>
-    );
+const handleSaveProfile = async () => {
+  try {
+    setProfileSaving(true);
+    setProfileMessage('');
+
+    const response = await updateMyProfile(profileForm);
+
+    setUser(response.user);
+    setIsEditingProfile(false);
+    setProfileMessage('Profile updated successfully!');
+  } catch (err) {
+    setProfileMessage(err.message || 'Failed to update profile.');
+  } finally {
+    setProfileSaving(false);
+  }
+};
+
+  const renderSettings = () => {
+  const totalStorage = documents.reduce(
+    (total, doc) => total + (doc.file_size || 0),
+    0
+  );
+
+  const recycleStorage = recycleDocuments.reduce(
+    (total, doc) => total + (doc.file_size || 0),
+    0
+  );
+
+  const formatStorage = (bytes) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(2)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
+
+  const details = [
+    ['Name', [user?.first_name, user?.last_name].filter(Boolean).join(' ')],
+    ['Username', user?.username],
+    ['Email', user?.email],
+    ['Mobile number', user?.mobile_number],
+  ].filter(([, value]) => value);
+
+  return (
+    <section className="my-documents-section settings-section">
+      <h2>Settings</h2>
+
+      <details className="settings-card" open>
+  <summary>Account Information</summary>
+
+  {!isEditingProfile ? (
+    <>
+      <dl>
+        {details.map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+
+      <button type="button" onClick={handleEditProfile}>
+        Edit Profile
+      </button>
+    </>
+  ) : (
+    <div className="profile-edit-form">
+      <label>First Name</label>
+      <input
+        type="text"
+        value={profileForm.first_name}
+        onChange={(e) =>
+          setProfileForm({ ...profileForm, first_name: e.target.value })
+        }
+      />
+
+      <label>Last Name</label>
+      <input
+        type="text"
+        value={profileForm.last_name}
+        onChange={(e) =>
+          setProfileForm({ ...profileForm, last_name: e.target.value })
+        }
+      />
+
+      <label>Email</label>
+      <input
+        type="email"
+        value={profileForm.email}
+        onChange={(e) =>
+          setProfileForm({ ...profileForm, email: e.target.value })
+        }
+      />
+
+      <label>Mobile Number</label>
+      <input
+        type="tel"
+        value={profileForm.mobile_number}
+        onChange={(e) =>
+          setProfileForm({ ...profileForm, mobile_number: e.target.value })
+        }
+      />
+
+      <button
+        type="button"
+        onClick={handleSaveProfile}
+        disabled={profileSaving}
+      >
+        {profileSaving ? 'Saving...' : 'Save Profile'}
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setIsEditingProfile(false)}
+      >
+        Cancel
+      </button>
+    </div>
+  )}
+
+  {profileMessage && (
+    <p className="settings-message">{profileMessage}</p>
+  )}
+</details>
+
+      <details className="settings-card">
+        <summary>Reminder Preferences</summary>
+        <label>Reminder interval</label>
+        <select
+          value={reminderInterval}
+          onChange={(e) => setReminderInterval(e.target.value)}
+        >
+          <option value="7">7 days before expiry</option>
+          <option value="30">30 days before expiry</option>
+          <option value="60">60 days before expiry</option>
+        </select>
+
+        <label>Notification method</label>
+        <select
+          value={reminderChannel}
+          onChange={(e) => setReminderChannel(e.target.value)}
+        >
+          <option value="in-app">In-app notifications</option>
+          <option value="email">Email notifications</option>
+          <option value="both">Both</option>
+        </select>
+
+        <button
+  type="button"
+  onClick={handleSaveSettings}
+  disabled={settingsSaving}
+>
+  {settingsSaving ? 'Saving...' : 'Save Preferences'}
+</button>
+
+{settingsMessage && (
+  <p className="settings-message">{settingsMessage}</p>
+)}
+      </details>
+
+      <details className="settings-card">
+        <summary>Storage Overview</summary>
+        <p>Active documents: {documents.length}</p>
+        <p>Storage used: {formatStorage(totalStorage)}</p>
+        <p>Recycle Bin documents: {recycleDocuments.length}</p>
+        <p>Recycle Bin storage: {formatStorage(recycleStorage)}</p>
+      </details>
+
+      <details className="settings-card">
+  <summary>Security</summary>
+
+  <label>Automatic logout after inactivity</label>
+  <select
+    value={autoLogoutMinutes}
+    onChange={(e) => setAutoLogoutMinutes(e.target.value)}
+  >
+    <option value="15">15 minutes</option>
+    <option value="30">30 minutes</option>
+    <option value="60">60 minutes</option>
+  </select>
+
+  <div className="password-section">
+    <h3>Change Password</h3>
+
+    {!showPasswordForm ? (
+      <button
+        type="button"
+        onClick={() => {
+          setPasswordMessage('');
+          setShowPasswordForm(true);
+        }}
+      >
+        Change Password
+      </button>
+    ) : (
+      <div className="profile-edit-form">
+        <label>Current Password</label>
+        <input
+          type="password"
+          value={passwordForm.current_password}
+          onChange={(e) =>
+            setPasswordForm({
+              ...passwordForm,
+              current_password: e.target.value,
+            })
+          }
+        />
+
+        <label>New Password</label>
+        <input
+          type="password"
+          value={passwordForm.new_password}
+          onChange={(e) =>
+            setPasswordForm({
+              ...passwordForm,
+              new_password: e.target.value,
+            })
+          }
+        />
+
+        <label>Confirm New Password</label>
+        <input
+          type="password"
+          value={passwordForm.confirm_password}
+          onChange={(e) =>
+            setPasswordForm({
+              ...passwordForm,
+              confirm_password: e.target.value,
+            })
+          }
+        />
+
+        <button
+          type="button"
+          onClick={handleChangePassword}
+          disabled={passwordSaving}
+        >
+          {passwordSaving ? 'Updating...' : 'Update Password'}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setShowPasswordForm(false);
+            setPasswordForm({
+              current_password: '',
+              new_password: '',
+              confirm_password: '',
+            });
+            setPasswordMessage('');
+          }}
+        >
+          Cancel
+        </button>
+      </div>
+    )}
+
+    {passwordMessage && (
+      <p className="settings-message">{passwordMessage}</p>
+    )}
+  </div>
+
+  <p>Two-step verification and recent login activity are not available yet.</p>
+</details>
+    </section>
+  );
+};
 
   if (loading) {
     return (
@@ -1634,7 +2719,7 @@ const renderRecycleBin = () => (
     );
   }
 
-  if (!user) return null;
+  if (!user) return <div className="dashboard-loading">{error}</div>;
 
   const activeNavigation = navigationItems.find(
     (item) => item.id === activeSection
@@ -1736,6 +2821,21 @@ const renderRecycleBin = () => (
           </div>
 
           <div className="dashboard-topbar-actions">
+
+            <button
+  type="button"
+  className="dashboard-notification-button"
+  onClick={handleRefresh}
+  disabled={refreshing}
+  aria-label="Refresh current page"
+  title="Refresh"
+>
+  <RefreshCw
+    size={20}
+    className={refreshing ? 'spin-icon' : ''}
+  />
+</button>
+
             <button
               type="button"
               className="dashboard-notification-button"
@@ -1907,11 +3007,13 @@ const renderRecycleBin = () => (
 
           {activeSection === 'family' && renderFamilyManagement()}
 
+          {activeSection === 'requests' && renderDocumentRequests()}
+
           {activeSection === 'reminders' && renderExpiryReminders()}
 
           {activeSection === 'recycle' && renderRecycleBin()}
 
-          {activeSection === 'settings' && renderPlaceholder('settings')}
+          {activeSection === 'settings' && renderSettings()}
         </div>
       </main>
 
@@ -2002,6 +3104,9 @@ const renderRecycleBin = () => (
           will be permanently deleted.
         </div>
 
+        {/* popup error */}
+        {error && <div className="document-error">{error}</div>}
+
         <div className="replace-modal-actions">
           <button
             type="button"
@@ -2026,6 +3131,126 @@ const renderRecycleBin = () => (
         </div>
 
       </form>
+    </div>
+  </div>
+)}
+
+{/* Share Existing Document with Family Modal */}
+{sharingDocument && (
+  <div className="replace-modal-overlay">
+    <div className="replace-modal">
+
+      <div className="replace-modal-header">
+        <div>
+          <h2>Share with Family</h2>
+          <p>Give selected family members access to this document.</p>
+        </div>
+
+        <button
+          type="button"
+          className="replace-close-btn"
+          onClick={() => setSharingDocument(null)}
+          aria-label="Close sharing form"
+        >
+          <X size={20} />
+        </button>
+      </div>
+
+      <div className="replace-current-file">
+        <div className="replace-current-file-icon">
+          <FileText size={23} />
+        </div>
+        <div>
+          <small>Selected document</small>
+          <strong>{sharingDocument.title}</strong>
+        </div>
+      </div>
+
+      <div className="replace-date-group">
+        <label className="replace-date-label">
+          Select Family
+        </label>
+
+        <select
+          value={shareFamilyId}
+          onChange={(e) => handleShareFamilyChange(e.target.value)}
+        >
+          <option value="">Choose a family</option>
+          {families.map((family) => (
+            <option key={family.id} value={family.id}>
+              {family.name}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {shareFamilyId && (
+        <div className="share-member-selection">
+          <label className="replace-date-label">
+            Select Family Members
+          </label>
+
+          {shareLoading ? (
+            <p>Loading family members...</p>
+          ) : !shareFamilyMembers.some((m) => m.id !== user.id) ? (
+            <p>No family members found.</p>
+          ) : (
+            shareFamilyMembers.filter((m) => m.id !== user.id).map((member) => (
+              <label
+                key={member.id}
+                className="share-member-option"
+              >
+                <input
+                  type="checkbox"
+                  checked={shareSelectedMembers.includes(member.id)}
+                  onChange={() =>
+                    handleShareMemberSelection(member.id)
+                  }
+                />
+
+                <span>
+                  {[member.first_name, member.last_name].filter(Boolean).join(' ') ||
+    member.username ||
+    member.email}
+                </span>
+              </label>
+            ))
+          )}
+        </div>
+      )}
+
+      <div className="replace-info-note">
+        The existing document will be shared. It will not be uploaded again.
+      </div>
+
+      {/* popup error */}
+      {error && <div className="document-error">{error}</div>}
+
+      <div className="replace-modal-actions">
+        <button
+          type="button"
+          className="replace-cancel-btn"
+          onClick={() => setSharingDocument(null)}
+          disabled={shareSubmitting}
+        >
+          Cancel
+        </button>
+
+        <button
+          type="button"
+          className="replace-submit-btn"
+          onClick={handleShareExistingDocument}
+          disabled={
+            shareSubmitting ||
+            shareLoading ||
+            !shareFamilyId ||
+            shareSelectedMembers.length === 0
+          }
+        >
+          {shareSubmitting ? 'Sharing...' : 'Share Document'}
+        </button>
+      </div>
+
     </div>
   </div>
 )}
