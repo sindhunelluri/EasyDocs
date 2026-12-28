@@ -224,33 +224,34 @@ const [requestFiles, setRequestFiles] = useState({});
   };
 
   const [filter, setFilter] = useState('all');
+  const [sortBy, setSortBy] = useState('default');
   // Settings states
-const [reminderInterval, setReminderInterval] = useState('30');
-const [reminderChannel, setReminderChannel] = useState('in-app');
-const [autoLogoutMinutes, setAutoLogoutMinutes] = useState(
-  () => localStorage.getItem('easydocs_auto_logout') || '30'
-);
-// Edit Profile states
-const [isEditingProfile, setIsEditingProfile] = useState(false);
-const [profileSaving, setProfileSaving] = useState(false);
-const [profileMessage, setProfileMessage] = useState('');
-// Change Password states
-const [passwordForm, setPasswordForm] = useState({
-  current_password: '',
-  new_password: '',
-  confirm_password: '',
-});
-const [passwordSaving, setPasswordSaving] = useState(false);
-const [passwordMessage, setPasswordMessage] = useState('');
-const [showPasswordForm, setShowPasswordForm] = useState(false);
-const [profileForm, setProfileForm] = useState({
-  first_name: '',
-  last_name: '',
-  email: '',
-  mobile_number: '',
-});
-const [settingsSaving, setSettingsSaving] = useState(false);
-const [settingsMessage, setSettingsMessage] = useState('');
+  const [reminderInterval, setReminderInterval] = useState('30');
+  const [reminderChannel, setReminderChannel] = useState('in-app');
+  const [autoLogoutMinutes, setAutoLogoutMinutes] = useState(
+    () => localStorage.getItem('easydocs_auto_logout') || '30'
+  );
+  // Edit Profile states
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileMessage, setProfileMessage] = useState('');
+  // Change Password states
+  const [passwordForm, setPasswordForm] = useState({
+    current_password: '',
+    new_password: '',
+    confirm_password: '',
+  });
+  const [passwordSaving, setPasswordSaving] = useState(false);
+  const [passwordMessage, setPasswordMessage] = useState('');
+  const [showPasswordForm, setShowPasswordForm] = useState(false);
+  const [profileForm, setProfileForm] = useState({
+    first_name: '',
+    last_name: '',
+    email: '',
+    mobile_number: '',
+  });
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [settingsMessage, setSettingsMessage] = useState('');
 
   async function loadDocuments() {
     const data = await getDocuments();
@@ -795,7 +796,9 @@ useEffect(() => {
     };
   }, [autoLogoutMinutes, navigate]);
 
-  const handleLogout = () => {
+    const handleLogout = () => {
+    if (!window.confirm('Are you sure you want to logout?')) return;
+
     sessionStorage.clear();
     navigate('/login');
   };
@@ -1659,13 +1662,28 @@ const renderDocumentRequests = () => (
     </section>
   );
 
-  const visibleDocuments = documents.filter(
-    (item) =>
-      (filter === 'all' || item.category === filter) &&
-      `${item.title} ${item.original_filename}`
-        .toLowerCase()
-        .includes(query.trim().toLowerCase())
-  );
+    const visibleDocuments = documents
+    .filter(
+      (item) =>
+        (filter === 'all' || item.category === filter) &&
+        `${item.title} ${item.original_filename}`
+          .toLowerCase()
+          .includes(query.trim().toLowerCase())
+    )
+    .sort((a, b) => {
+      if (sortBy === 'name') {
+        return (a.title || '').localeCompare(b.title || '');
+      }
+
+      if (sortBy === 'expiry') {
+        // soonest first, documents without a date go last
+        const first = a.expiry_date || '9999-12-31';
+        const second = b.expiry_date || '9999-12-31';
+        return first.localeCompare(second);
+      }
+
+      return 0; // keep the original order
+    });
 
   const openCategory = (value) => {
     setFilter(value);
@@ -1732,6 +1750,15 @@ const renderDocumentRequests = () => (
                   {item.label}
                 </option>
               ))}
+            </select>
+                        <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              aria-label="Sort documents"
+            >
+              <option value="default">Default order</option>
+              <option value="name">Name (A to Z)</option>
+              <option value="expiry">Expiry date (soonest first)</option>
             </select>
           </div>
 
@@ -2711,10 +2738,31 @@ const handleSaveProfile = async () => {
   );
 };
 
-  if (loading) {
+    if (loading) {
     return (
-      <div className="dashboard-loading">
-        Loading your EasyDocs...
+      <div className="easy-loader" role="status">
+        <div className="easy-loader-mark">
+          <svg viewBox="0 0 64 64" aria-hidden="true">
+            <rect width="64" height="64" rx="16" fill="#185844" />
+            <path d="M18 12h20l10 10v30H18z" fill="#F2EBDD" />
+            <path d="M38 12v10h10z" fill="#B08A4F" />
+            <path
+              d="M25 37l6 6 11-12"
+              fill="none"
+              stroke="#102F27"
+              strokeWidth="4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </div>
+
+        <h1>
+          <span>Easy</span>Docs
+        </h1>
+        <p>All Your Documents. One Easy Place.</p>
+        <div className="easy-loader-bar" />
+        <small>Opening your vault...</small>
       </div>
     );
   }
