@@ -69,16 +69,66 @@ async function authenticatedFetch(url, options = {}) {
   return response;
 }
 
-// Read API error messages
+
+// Extract readable error messages from different API response formats
+function extractErrorMessage(error) {
+  if (typeof error === 'string') {
+    return error.trim();
+  }
+
+  if (Array.isArray(error)) {
+    return error
+      .map(item => extractErrorMessage(item))
+      .filter(Boolean)
+      .join('. ');
+  }
+
+  if (error && typeof error === 'object') {
+    // FastAPI validation error format
+    if (error.msg) {
+      return String(error.msg);
+    }
+
+    // Common API error formats
+    for (const key of ['detail', 'message', 'error']) {
+      if (error[key]) {
+        const message = extractErrorMessage(error[key]);
+
+        if (message) return message;
+      }
+    }
+  }
+
+  return '';
+}
+
+// Read API error messages safely
 async function getErrorMessage(response) {
   try {
-    const data = await response.json();
-    return data.detail || data.message || data.error ||
-      Object.values(data).flat().join(' ') || 'Something went wrong. Please try again.';
+    const responseText = await response.text();
+
+    if (!responseText) {
+      return 'Something went wrong. Please try again.';
+    }
+
+    let data;
+
+    try {
+      data = JSON.parse(responseText);
+    } catch {
+      return responseText;
+    }
+
+    return (
+      extractErrorMessage(data) ||
+      'Something went wrong. Please try again.'
+    );
+
   } catch {
-    return 'Something went wrong. Please try again.';
+    return 'Unable to process your request. Please try again.';
   }
 }
+
 
 // User Registration
 export async function registerUser(userData) {
@@ -97,6 +147,7 @@ export async function registerUser(userData) {
   return response.json();
 }
 
+
 // User Login
 export async function loginUser(credentials) {
   const response = await fetch(`${API_BASE_URL}/login/`, {
@@ -107,12 +158,17 @@ export async function loginUser(credentials) {
     body: JSON.stringify(credentials),
   });
 
+  if (response.status === 401) {
+    throw new Error('Invalid email or password. Please try again.');
+  }
+
   if (!response.ok) {
     throw new Error(await getErrorMessage(response));
   }
 
   return response.json();
 }
+
 
 // Get User Profile
 export async function getMyProfile() {
