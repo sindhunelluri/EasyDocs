@@ -1,6 +1,8 @@
 import hmac
 import os
 import mimetypes
+import smtplib
+from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -733,6 +735,54 @@ def family_members(
         "members": result
     }
 
+def remove_family_access(fid, user_id):
+    """Remove a member and all sharing to and from them in this family."""
+    memberships.delete_one({"family_id": fid, "user_id": user_id})
+
+    sharing = {
+        "family_id": fid,
+        "$or": [{"user_id": user_id}, {"granted_by": user_id}]
+    }
+    document_ids = permissions.distinct("document_id", sharing)
+    permissions.delete_many(sharing)
+
+    for did in document_ids:
+        if not permissions.find_one({"document_id": did}):
+            documents.update_one({"_id": did}, {"$set": {"visibility": "private"}})
+
+    document_requests.update_many(
+        {
+            "family_id": fid,
+            "status": "PENDING",
+            "$or": [{"requester_id": user_id}, {"recipient_id": user_id}]
+        },
+        {"$set": {"status": "CANCELLED"}}
+    )
+
+
+@app.delete("/api/families/{family_id}/members/{member_id}/")
+def remove_family_member(
+    family_id: str,
+    member_id: str,
+    user=Depends(get_current_user)
+):
+    fid = oid(family_id)
+    uid = oid(member_id)
+
+    if not families.find_one({"_id": fid, "owner_id": user["_id"]}):
+        raise HTTPException(403, detail="Only the family owner can remove members.")
+
+    if uid == user["_id"]:
+        raise HTTPException(400, detail="The owner cannot be removed.")
+
+    if not member_doc(fid, uid):
+        raise HTTPException(404, detail="This person is not a member of the family.")
+
+    remove_family_access(fid, uid)
+
+    return {"success": True, "message": "Member removed."}
+
+
 @app.delete("/api/families/{family_id}/leave/")
 def leave_family(
     family_id: str,
@@ -754,17 +804,7 @@ def leave_family(
             detail="Family owners cannot leave. Transfer ownership first."
         )
 
-    # Remove the user's membership.
-    memberships.delete_one({
-        "family_id": fid,
-        "user_id": user["_id"]
-    })
-
-    # Remove this user's access to documents shared in this family.
-    permissions.delete_many({
-        "family_id": fid,
-        "user_id": user["_id"]
-    })
+    remove_family_access(fid, user["_id"])
 
     return {
         "success": True,
@@ -2482,73 +2522,169 @@ async def permanently_delete_document(
 # NOTIFICATIONS AND EXPIRY REMINDERS
 # --------------------------------------------------
 
-@app.get("/api/notifications/")
-def get_notifications(user=Depends(get_current_user)):
+# Users are in India, so count days using the Indian date.
+IST = timezone(timedelta(hours=5, minutes=30))
 
-    today = now().date()
 
-    # Check all documents uploaded by the current user.
+def create_expiry_reminders(user_id, today):
+    """Create any expiry reminder that is due for this user's documents."""
+    settings = user_settings.find_one({"user_id": str(user_id)}) or {}
+    interval = int(settings.get("reminder_interval", "30"))
+
+    # Remind at the chosen interval, then 7 days, 1 day and on expiry day.
+    stages = sorted({d for d in (interval, 7, 1, 0) if d <= interval})
+    created = 0
+
     for doc in documents.find({
-        "owner_id": user["_id"],
+        "owner_id": user_id,
         "is_deleted": {"$ne": True},
         "expiry_date": {"$ne": None}
     }):
-
         expiry_value = doc.get("expiry_date")
-
         if not expiry_value:
             continue
 
-        expiry_date = expiry_value.date()
-        days = (expiry_date - today).days
+        days = (expiry_value.date() - today).days
 
-        reminder_days = None
-        message = ""
+        if days > interval:
+            continue
 
-        # Daily reminders from 30 days before expiry through expiry day.
-        if 0 <= days <= 30:
-
-            reminder_days = days
-
+        if days < 0:
+            stage = -1
+            message = f'"{doc["title"]}" has expired.'
+        else:
+            # A missed day still gets the reminder for the current stage.
+            stage = next(d for d in stages if d >= days)
             if days == 0:
                 message = f'"{doc["title"]}" expires today.'
-
             elif days == 1:
                 message = f'"{doc["title"]}" expires tomorrow.'
-
             else:
                 message = f'"{doc["title"]}" expires in {days} days.'
 
-        # One notification after the document expires.
-        elif days < 0:
-
-            reminder_days = -1
-            message = f'"{doc["title"]}" has expired.'
-
-        # Ignore documents with more than 30 days remaining.
-        else:
-            continue
-
-        # Check whether this document's reminder for this day
-        # has already been created.
         exists = notifications.find_one({
-            "recipient_id": user["_id"],
+            "recipient_id": user_id,
             "document_id": doc["_id"],
             "notification_type": "DOCUMENT_EXPIRY",
-            "reminder_days": reminder_days
+            "reminder_days": stage
         })
 
-        # Create the reminder only once.
         if not exists:
-
             make_notification(
-                user["_id"],
+                user_id,
                 "DOCUMENT_EXPIRY",
                 message,
                 document_id=doc["_id"],
-                reminder_days=reminder_days
+                reminder_days=stage
             )
+            created += 1
 
+    return created
+
+
+def send_email(to_address, subject, text):
+    sender = os.getenv("SMTP_EMAIL")
+    password = os.getenv("SMTP_PASSWORD")
+
+    if not sender or not password:
+        raise RuntimeError("SMTP_EMAIL or SMTP_PASSWORD is not set.")
+
+    message = EmailMessage()
+    message["From"] = sender
+    message["To"] = to_address
+    message["Subject"] = subject
+    message.set_content(text)
+
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=10) as server:
+        server.login(sender, password)
+        server.send_message(message)
+
+
+def send_expiry_emails():
+    """Email recent reminders that have not been emailed yet."""
+    sent = 0
+    failed = 0
+
+    # Only recent ones, so old reminders are not all emailed at once.
+    pending = list(notifications.find({
+        "notification_type": "DOCUMENT_EXPIRY",
+        "email_sent": {"$ne": True},
+        "created_at": {"$gte": now() - timedelta(days=2)}
+    }))
+
+    for item in pending:
+        owner_id = item["recipient_id"]
+        settings = user_settings.find_one({"user_id": str(owner_id)}) or {}
+
+        if settings.get("reminder_channel") not in ("email", "both"):
+            continue
+
+        user = users.find_one({"_id": owner_id, "is_active": True})
+
+        if not user:
+            continue
+
+        try:
+            send_email(
+                user["email"],
+                "EasyDocs expiry reminder",
+                item["message"] + "\n\nLog in to EasyDocs to check your document."
+            )
+        except Exception as e:
+            # Left unsent, so the next run tries again.
+            print("REMINDER EMAIL ERROR:", repr(e))
+            failed += 1
+            continue
+
+        notifications.update_one(
+            {"_id": item["_id"]},
+            {"$set": {"email_sent": True}}
+        )
+        sent += 1
+
+    return sent, failed
+
+
+@app.get("/api/cron/expiry-reminders/")
+def expiry_reminder_cron(
+    authorization: Optional[str] = Header(default=None)
+):
+    cron_secret = os.getenv("CRON_SECRET")
+
+    if not cron_secret or not authorization or not hmac.compare_digest(
+        authorization.encode(),
+        f"Bearer {cron_secret}".encode()
+    ):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    today = now().astimezone(IST).date()
+
+    owner_ids = documents.distinct("owner_id", {
+        "is_deleted": {"$ne": True},
+        "expiry_date": {"$ne": None}
+    })
+
+    created_count = sum(
+        create_expiry_reminders(owner_id, today)
+        for owner_id in owner_ids
+    )
+
+    email_sent_count, email_failed_count = send_expiry_emails()
+
+    return {
+        "success": True,
+        "created_count": created_count,
+        "email_sent_count": email_sent_count,
+        "email_failed_count": email_failed_count
+    }
+
+
+@app.get("/api/notifications/")
+def get_notifications(user=Depends(get_current_user)):
+
+    today = now().astimezone(IST).date()
+
+    create_expiry_reminders(user["_id"], today)
 
                 # Check deleted documents for their 30-day warning.
     for doc in documents.find({

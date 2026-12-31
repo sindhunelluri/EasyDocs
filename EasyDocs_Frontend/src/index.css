@@ -3,7 +3,7 @@
    7 Explore, 8 Auth, 9 Dashboard, 10 Hero illustration, 11 Breakpoints,
    12 Family vault, 13 Top bar and dark theme, 14 Phone layout, 15 Replace modal,
    16-18 Requests and effects, 19-21 Dashboard pages, 22 Settings */
-@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Figtree:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700&family=Noto+Sans:wght@400;500;600;700&display=swap');
 
 /* ========== 1. TOKENS ========== */
 :root {
@@ -1000,3 +1000,99 @@ dd{margin:0;font-weight:700}
 .easy-loader-bar::after{content:"";display:block;width:40%;height:100%;background:#B08A4F;animation:loaderSlide 1.2s ease-in-out infinite}
 @keyframes loaderBob{50%{translate:0 -6px}}
 @keyframes loaderSlide{from{translate:-100% 0}to{translate:250% 0}}
+/* Family page: large, simple steps */
+.family-step{margin-bottom:20px;padding:20px;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+.family-step h3{display:flex;align-items:center;gap:10px;margin:0 0 14px;font-size:1.2rem}
+.family-step h3 span{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:50%;background:var(--emerald);color:#F2EBDD}
+.family-choices{display:flex;flex-wrap:wrap;gap:12px}
+.family-choices button{display:flex;align-items:center;gap:8px;min-height:52px;padding:12px 20px;border:2px solid var(--line);border-radius:8px;background:transparent;color:inherit;font-size:1.05rem;cursor:pointer}
+.family-choices button.active{border-color:var(--emerald);background:var(--emerald);color:#F2EBDD}
+.family-new{margin-top:16px}
+.family-new summary{cursor:pointer;font-weight:600;padding:8px 0}
+.family-row{display:flex;flex-wrap:wrap;gap:12px}
+.family-row input{flex:1 1 220px;min-height:48px;padding:10px 14px;border:1px solid var(--sage);border-radius:4px;background:var(--paper);color:inherit;font-size:1rem}
+.family-person{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:14px 0;border-bottom:1px solid var(--line)}
+.family-person small{display:block;color:var(--muted);overflow-wrap:anywhere}
+.family-person-actions{display:flex;gap:10px}
+
+/* ===== Family file locker look ===== */
+:root{--stamp:#B3261E;--head:'Bricolage Grotesque','Noto Sans',sans-serif;--body:'Noto Sans',system-ui,sans-serif}
+.dashboard-main.dark{--stamp:#FF9A91}
+h1,h2,h3{font-weight:700}
+/* each document is a file folder with a tab */
+.document-item{position:relative;margin-top:22px;padding:18px 16px;background:var(--paper);border:1px solid var(--line);border-radius:0 10px 10px 10px}
+.document-item::before{content:"";position:absolute;left:-1px;bottom:100%;width:96px;height:12px;background:var(--gold);border-radius:8px 8px 0 0}
+.document-item-icon,.file-type{border-top-color:var(--gold)}
+/* expiry date looks like a rubber stamp */
+.document-item-info .expiry-stamp{display:inline-block;margin-top:8px;padding:3px 10px;border:3px double var(--stamp);border-radius:4px;color:var(--stamp);font-weight:700;rotate:-2deg}
+/* sidebar: the open page is pulled out like a file tab */
+.dashboard-nav-button.active{background:var(--gold);border-color:var(--gold);color:#102F27;border-radius:8px}
+.document-upload-btn,.btn,.auth-btn{border-radius:8px}
+
+/* Loading screen: a paper slides out of a folder */
+.easy-loader{background:#F2EBDD;color:#102F27}
+.easy-loader h1 span{color:#185844}
+.easy-loader-mark{width:160px;height:140px}
+.easy-loader-mark::before{display:none}
+.easy-loader-mark svg{width:150px;height:125px;animation:none}
+.loader-paper{animation:paperUp 1.6s ease-in-out infinite alternate}
+@keyframes paperUp{from{translate:0 14px}to{translate:0 -10px}}
+
+/* Top slider only: picture on the left, words on the right */
+.hero2{background:linear-gradient(var(--forest) 62%,var(--ivory) 62%)}
+.hero2 .hs{grid-template-columns:.9fr 1.1fr;background:var(--paper);border-top:0;border-radius:32px;box-shadow:var(--lift)}
+.hero2 .hs>:not(.hs-copy){grid-column:1;grid-row:1}
+.hero2 .hs-copy{grid-column:2;grid-row:1}
+.hero2 .hs-btns .btn{border-radius:40px}
+.hero2 .hs-trio li{padding:10px 14px;background:var(--ivory);border-radius:12px}
+@media (max-width:860px){
+  .hero2 .hs{grid-template-columns:minmax(0,1fr)}
+  .hero2 .hs>:not(.hs-copy),.hero2 .hs-copy{grid-column:1;grid-row:auto}
+  .hero2 .hs-trio li{padding:8px 4px}
+}
+@media (prefers-reduced-motion:reduce){.loader-paper{animation:none}}
+
+/* Support and legal pages */
+.info-card{margin:0 0 16px;padding:18px 22px;background:var(--paper);border:1px solid var(--line);border-left:6px solid var(--gold);border-radius:8px}
+.info-card h3{margin:0 0 6px}
+.info-card p{margin:0;overflow-wrap:anywhere}
+.info-card summary{cursor:pointer;font-weight:600;font-size:1.1rem}
+.info-card summary+p{margin-top:10px}
+
+/* Each support page has its own look */
+/* Contact: a letter in an envelope */
+.info-contact-us{margin-block:12px;padding:36px 28px;background:var(--paper);border:12px solid transparent;border-image:repeating-linear-gradient(135deg,var(--emerald) 0 16px,var(--paper) 16px 26px,var(--gold) 26px 42px,var(--paper) 42px 52px) 12}
+.info-contact-us .info-card{border:0;border-bottom:1px dashed var(--sage);border-radius:0;background:none}
+
+/* Help: a chat of questions and answers */
+.info-help-center .info-card{border:0;background:none;padding:0}
+.info-help-center summary{width:fit-content;max-width:90%;padding:14px 20px;background:var(--emerald);color:#F2EBDD;border-radius:20px 20px 20px 4px;list-style:none}
+.info-help-center summary::-webkit-details-marker{display:none}
+.info-help-center summary+p{width:fit-content;max-width:90%;margin:10px 0 0 auto;padding:14px 20px;background:var(--paper);border:1px solid var(--line);border-radius:20px 20px 4px 20px}
+
+/* Privacy: locker boxes, each with a handle */
+.info-privacy-policy{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;align-items:stretch}
+.info-privacy-policy>:is(h1,p,.btn){grid-column:1/-1;justify-self:start}
+.info-privacy-policy .info-card{margin:0;padding:44px 20px 20px;position:relative;background:var(--forest);color:var(--ivory);border:3px solid var(--gold);border-radius:10px}
+.info-privacy-policy .info-card h3{color:var(--ivory)}
+.info-privacy-policy .info-card::before{content:"";position:absolute;top:16px;left:20px;width:46px;height:8px;border-radius:8px;background:var(--gold)}
+
+/* Terms: a numbered agreement on one sheet */
+.info-terms-and-conditions{margin-block:12px;padding:36px 28px;background:var(--paper);border:1px solid var(--line);box-shadow:8px 8px 0 var(--line);counter-reset:rule}
+.info-terms-and-conditions .info-card{position:relative;padding:14px 0 14px 56px;background:none;border:0;border-bottom:1px solid var(--line);border-radius:0;counter-increment:rule}
+.info-terms-and-conditions .info-card::before{content:counter(rule);position:absolute;left:0;top:14px;display:grid;place-items:center;width:36px;height:36px;border:2px solid var(--gold);border-radius:50%;font-weight:700}
+
+/* Login and Register: keep the introduction on small screens */
+@media (max-width:960px){
+  .auth-page{align-content:start}
+  .auth-side{gap:16px;padding:24px 20px}
+  .auth-side .auth-side-body,.auth-side .auth-side-note{display:block}
+  .auth-side-body h2{font-size:1.5rem}
+  .auth-side li{padding:12px 0}
+}
+
+/* Small screens: the form comes first, the introduction goes below */
+@media (max-width:960px){
+  .auth-page .auth-main{order:1;justify-content:flex-start}
+  .auth-page .auth-side{order:2}
+}

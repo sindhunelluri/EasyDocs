@@ -753,3 +753,20 @@ export async function transferFamilyOwnership(familyId, newOwnerId) {
 
   return response.json();
 }
+
+async function authRequest(path, method, body) {
+  const response = await authenticatedFetch(`${API_BASE_URL}${path}`, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined
+  });
+
+  if (!response.ok) {
+    throw new Error(await getErrorMessage(response));
+  }
+
+  return response.json();
+}
+
+export const removeFamilyMember = (familyId, memberId) =>
+  authRequest(`/families/${familyId}/members/${memberId}/`, 'DELETE');

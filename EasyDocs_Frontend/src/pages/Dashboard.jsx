@@ -15,6 +15,7 @@ import {
   viewDocument,
   getDocumentForSharing,
   getSharedDocuments,
+  removeFamilyMember,
   getDocumentsSharedByMe,
   revokeDocumentAccess,
   shareDocumentWithFamily,
@@ -176,7 +177,6 @@ export default function Dashboard() {
   const [inviteEmail, setInviteEmail] = useState('');
   const [managementFamilyId, setManagementFamilyId] = useState('');
   const [managementMembers, setManagementMembers] = useState([]);
-  const [newFamilyOwnerId, setNewFamilyOwnerId] = useState('');
   const [familyActionLoading, setFamilyActionLoading] = useState(false);
 
   // Notification states
@@ -293,6 +293,20 @@ const [requestFiles, setRequestFiles] = useState({});
     }
   }
 
+  const handleRemoveMember = async (familyId, member) => {
+    const name = member.first_name || member.username;
+    if (!window.confirm(`Remove ${name}? Sharing to and from this person in this family will stop.`)) return;
+
+    try {
+      await removeFamilyMember(familyId, member.id);
+      const data = await getFamilyMembers(familyId);
+      setManagementMembers(data.members || []);
+      await loadSharedDocuments();
+    } catch (error) {
+      alert(error.message || 'Unable to remove this member.');
+    }
+  };
+
   const handleLeaveFamily = async (familyId, familyName) => {
   const confirmed = window.confirm(
     `Are you sure you want to leave "${familyName}"? You will lose access to documents shared with you in this family.`
@@ -323,7 +337,6 @@ const handleTransferOwnership = async (familyId, familyName, newOwnerId) => {
 
     alert('Family ownership transferred successfully.');
 
-    setNewFamilyOwnerId('');
 
     await loadFamilies();
 
@@ -703,8 +716,7 @@ async function handleCompleteDocumentRequest(requestId) {
   async function handleManagementFamilyChange(event) {
     const familyId = event.target.value;
 
-    setManagementFamilyId(familyId);
-    setNewFamilyOwnerId(''); // family changed
+    setManagementFamilyId(familyId); // family changed
     setManagementMembers([]);
     setError('');
 
@@ -1784,7 +1796,7 @@ const renderDocumentRequests = () => (
                   </p>
 
                   {document.expiry_date && (
-                    <small>
+                    <small className="expiry-stamp">
                       Expiry Date:{' '}
                       {new Date(document.expiry_date).toLocaleDateString('en-IN')}
                     </small>
@@ -2090,135 +2102,28 @@ const renderDocumentRequests = () => (
   </>
 );
 
-  const renderFamilyManagement = () => (
-    <section className="my-documents-section">
-      <div className="document-section-heading">
-        <div>
-          <h2>Family Management</h2>
-          <p>Create your family and invite members to join.</p>
+  const renderFamilyManagement = () => {
+    const selected = families.find(
+      (family) => String(family.id) === managementFamilyId
+    );
+    const isOwner = selected?.role === 'OWNER';
+    const canInvite = isOwner || selected?.role === 'ADMIN';
+    const hasRequests = receivedRequests.some(
+      (request) => request.status === 'PENDING'
+    );
+
+    return (
+      <section className="my-documents-section family-page">
+        <div className="document-section-heading">
+          <div>
+            <h2>My Family</h2>
+            <p>Add your family and choose who is in it.</p>
+          </div>
+          <Users size={28} />
         </div>
 
-        <Users size={28} />
-      </div>
-
-      {/* Create Family */}
-      <div className="document-upload-section">
-        <h3>Create a Family</h3>
-        <p>Create a family to share selected documents securely.</p>
-
-        <form
-          onSubmit={handleCreateFamily}
-          className="document-upload-form"
-        >
-          <div className="document-form-group">
-            <label>Family Name</label>
-
-            <input
-              type="text"
-              placeholder="Example: Nelluri Family"
-              value={familyName}
-              onChange={(e) => setFamilyName(e.target.value)}
-              required
-            />
-          </div>
-
-          <button
-            type="submit"
-            className="document-upload-btn"
-            disabled={familyActionLoading}
-          >
-            {familyActionLoading ? 'Please wait...' : 'Create Family'}
-          </button>
-        </form>
-      </div>
-
-      {/* Invite Family Member */}
-      <div className="document-upload-section">
-        <h3>Invite a Family Member</h3>
-        <p>Send an invitation to someone with an EasyDocs account.</p>
-
-        <form
-          onSubmit={handleInviteMember}
-          className="document-upload-form"
-        >
-          <div className="document-form-group">
-            <label>Select Family</label>
-
-            <select
-              value={managementFamilyId}
-              onChange={handleManagementFamilyChange}
-              required
-            >
-              <option value="">Choose a family</option>
-
-              {families.map((family) => (
-                <option key={family.id} value={family.id}>
-                  {family.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="document-form-group">
-            <label>Member Email Address</label>
-
-            <input
-              type="email"
-              placeholder="Enter registered email address"
-              value={inviteEmail}
-              onChange={(e) => setInviteEmail(e.target.value)}
-              required
-            />
-          </div>
-
-          <button
-            type="submit"
-            className="document-upload-btn"
-            disabled={familyActionLoading || !families.length}
-          >
-            {familyActionLoading ? 'Please wait...' : 'Send Invitation'}
-          </button>
-        </form>
-      </div>
-
-      {/* Existing Families */}
-      <div className="document-upload-section">
-        <h3>Your Families</h3>
-
-        {loadingFamilies ? (
-          <p>Loading families...</p>
-        ) : families.length === 0 ? (
-          <p>You haven't created or joined any families yet.</p>
-        ) : (
-          <div className="documents-list">
-            {families.map((family) => (
-              <div className="document-item" key={family.id}>
-                <div className="document-item-icon">
-                  <Users size={25} />
-                </div>
-
-                <div className="document-item-info">
-  <h3>{family.name}</h3>
-  <small>Role: {family.role}</small>
-
-  {family.role !== 'OWNER' && (
-    <button
-      type="button"
-      className="leave-family-btn"
-      onClick={() => handleLeaveFamily(family.id, family.name)}
-    >
-      Leave Family
-    </button>
-  )}
-</div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* PENDING DOCUMENT REQUESTS */}
-<div className="document-upload-section">
+        {hasRequests && (
+          <div className="document-upload-section">
   <h3>Pending Document Requests</h3>
   <p>Review document requests sent by your family members.</p>
 
@@ -2280,77 +2185,117 @@ const renderDocumentRequests = () => (
     </div>
   )}
 </div>
+        )}
 
-      {/* Family Members */}
-      {managementFamilyId && (
-        <div className="document-upload-section">
-          <h3>Family Members</h3>
-          {families.find(
-  (family) => String(family.id) === managementFamilyId
-)?.role === 'OWNER' && (
-  <div className="document-form-group">
-    <label>Transfer Ownership To</label>
-
-    <select
-      value={newFamilyOwnerId}
-      onChange={(e) => setNewFamilyOwnerId(e.target.value)}
-    >
-      <option value="">Select a family member</option>
-
-      {managementMembers
-        .filter((member) => member.role !== 'OWNER')
-        .map((member) => (
-          <option key={member.id} value={member.id}>
-            {member.first_name || member.username} ({member.email})
-          </option>
-        ))}
-    </select>
-
-    <button
-      type="button"
-      className="document-upload-btn"
-      disabled={!newFamilyOwnerId || familyActionLoading}
-      onClick={() =>
-        handleTransferOwnership(
-          managementFamilyId,
-          families.find(
-            (family) => String(family.id) === managementFamilyId
-          )?.name,
-          newFamilyOwnerId
-        )
-      }
-    >
-      Transfer Ownership
-    </button>
-  </div>
-)}
-
-          {managementMembers.length === 0 ? (
-            <p>No family members found.</p>
+        <div className="family-step">
+          <h3><span>1</span> Choose your family</h3>
+          {loadingFamilies ? (
+            <p>Loading...</p>
+          ) : families.length === 0 ? (
+            <p>You have no family yet. Make one below.</p>
           ) : (
-            <div className="documents-list">
-              {managementMembers.map((member) => (
-                <div className="document-item" key={member.id}>
-                  <div className="document-item-icon">
-                    <Users size={25} />
-                  </div>
-
-                  <div className="document-item-info">
-                    <h3>
-                      {member.first_name || member.username}
-                    </h3>
-
-                    <small>{member.email}</small>
-                    <small>Role: {member.role}</small>
-                  </div>
-                </div>
+            <div className="family-choices">
+              {families.map((family) => (
+                <button
+                  type="button"
+                  key={family.id}
+                  className={String(family.id) === managementFamilyId ? 'active' : ''}
+                  onClick={() =>
+                    handleManagementFamilyChange({ target: { value: String(family.id) } })
+                  }
+                >
+                  <Users size={22} />
+                  {family.name}
+                </button>
               ))}
             </div>
           )}
+
+          <details className="family-new">
+            <summary>+ Make a new family</summary>
+            <form onSubmit={handleCreateFamily} className="family-row">
+              <input
+                type="text"
+                aria-label="Family name"
+                placeholder="Family name"
+                value={familyName}
+                onChange={(e) => setFamilyName(e.target.value)}
+                required
+              />
+              <button type="submit" className="document-upload-btn" disabled={familyActionLoading}>
+                Create
+              </button>
+            </form>
+          </details>
         </div>
-      )}
-    </section>
-  );
+
+        {selected && (
+          <div className="family-step">
+            <h3><span>2</span> People in {selected.name}</h3>
+            {managementMembers.map((member) => (
+              <div className="family-person" key={member.id}>
+                <div>
+                  <strong>{member.first_name || member.username}</strong>
+                  <small>{member.email}</small>
+                </div>
+                {member.role === 'OWNER' ? (
+                  <em>Family head</em>
+                ) : isOwner && (
+                  <div className="family-person-actions">
+                    <button
+                      type="button"
+                      className="request-reject-button"
+                      onClick={() =>
+                        handleTransferOwnership(selected.id, selected.name, member.id)
+                      }
+                    >
+                      Make head
+                    </button>
+                    <button
+                      type="button"
+                      className="request-reject-button"
+                      onClick={() => handleRemoveMember(managementFamilyId, member)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+            {!isOwner && (
+              <button
+                type="button"
+                className="leave-family-btn"
+                onClick={() => handleLeaveFamily(selected.id, selected.name)}
+              >
+                Leave this family
+              </button>
+            )}
+          </div>
+        )}
+
+        {selected && canInvite && (
+          <div className="family-step">
+            <h3><span>3</span> Add a person</h3>
+            <p>Type their email and press the button.</p>
+            <form onSubmit={handleInviteMember} className="family-row">
+              <input
+                type="email"
+                aria-label="Email of the person"
+                placeholder="Their email"
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                required
+              />
+              <button type="submit" className="document-upload-btn" disabled={familyActionLoading}>
+                Add person
+              </button>
+            </form>
+          </div>
+        )}
+      </section>
+    );
+  };
 
   const renderExpiryReminders = () => {
     const expiryNotifications = notifications.filter(
@@ -2430,6 +2375,7 @@ const renderDocumentRequests = () => (
       reminder_channel: reminderChannel,
     });
 
+    await loadNotifications();
     setSettingsMessage('Settings saved successfully!');
   } catch (err) {
     setSettingsMessage(err.message || 'Failed to save settings.');
@@ -2613,8 +2559,7 @@ const handleSaveProfile = async () => {
           onChange={(e) => setReminderChannel(e.target.value)}
         >
           <option value="in-app">In-app notifications</option>
-          <option value="email">Email notifications</option>
-          <option value="both">Both</option>
+          <option value="both">In-app and email</option>
         </select>
 
         <button
@@ -2742,18 +2687,13 @@ const handleSaveProfile = async () => {
     return (
       <div className="easy-loader" role="status">
         <div className="easy-loader-mark">
-          <svg viewBox="0 0 64 64" aria-hidden="true">
-            <rect width="64" height="64" rx="16" fill="#185844" />
-            <path d="M18 12h20l10 10v30H18z" fill="#F2EBDD" />
-            <path d="M38 12v10h10z" fill="#B08A4F" />
-            <path
-              d="M25 37l6 6 11-12"
-              fill="none"
-              stroke="#102F27"
-              strokeWidth="4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
+          <svg viewBox="0 0 120 100" aria-hidden="true">
+            <path d="M8 20q0-8 8-8h28l10 12h50q8 0 8 8v52H8z" fill="#185844" />
+            <g className="loader-paper">
+              <rect x="30" y="18" width="60" height="66" rx="4" fill="#F2EBDD" />
+              <path d="M40 32h40M40 43h40M40 54h24" stroke="#78947F" strokeWidth="4" strokeLinecap="round" />
+            </g>
+            <path d="M8 52h104l-6 38q-1 6-8 6H22q-7 0-8-6z" fill="#B08A4F" />
           </svg>
         </div>
 
