@@ -436,18 +436,33 @@ def login(body: LoginBody):
         ]
     })
 
-    if (
-        not user
-        or not pwd_context.verify(
-            body.password,
-            user["password_hash"]
+    # Check whether the email or mobile number is registered.
+    if not user:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "message": "This email or mobile number is not registered. Please register first."
+            }
         )
-        or not user.get("is_active", True)
+
+    # Check whether the account is active.
+    if not user.get("is_active", True):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": "Your account is inactive. Please contact support."
+            }
+        )
+
+    # Check password.
+    if not pwd_context.verify(
+        body.password,
+        user["password_hash"]
     ):
         raise HTTPException(
-            400,
+            status_code=400,
             detail={
-                "message": "Invalid email/mobile number or password."
+                "message": "Incorrect password. Please try again."
             }
         )
 
@@ -456,7 +471,6 @@ def login(body: LoginBody):
         "message": "Login successful!",
         "data": token_pair(user)
     }
-
 
 @app.post("/api/token/refresh/")
 def refresh_token(body: RefreshBody):
